@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Button, Form, Input, Select, Typography, message } from 'antd';
 import { UserOutlined, LockOutlined, TeamOutlined, MailOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'react-router-dom';
+import { safeRedirectUrl } from '../utils/redirect';
 
 type RegisterFields = {
     username: string;
@@ -33,9 +34,9 @@ export default function Register() {
 
     // TSlurmDesk에서 넘겨준 redirect URL을 쿼리파라미터에서 읽음
     // 예: /register?redirect=https://tslurmdesk/dex/auth/...
-    // redirect가 없으면 기본값으로 Insight 로그인 페이지 사용
+    // redirect가 없거나 http(s)가 아니면(javascript: 등) 기본값으로 Insight 로그인 페이지 사용
     const [searchParams] = useSearchParams();
-    const redirectUrl = searchParams.get('redirect') || '/login';
+    const redirectUrl = safeRedirectUrl(searchParams.get('redirect'), window.location.origin);
 
     const onFinish = async (values: RegisterFields) => {
         // 비밀번호 일치 확인
