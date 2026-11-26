@@ -1,6 +1,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -74,8 +75,11 @@ class RenderTest(unittest.TestCase):
         env = self.env('site.env')
         self.assertEqual((env['SIGNUP_ENABLED'], env['RESOURCE_RESERVATIONS_ENABLED'], env['LSC_SYNC_ENABLED']),
                          ('true', 'true', 'false'))
-        for key in ('GPU_URL', 'NODE_URL', 'JOB_URL', 'POWER_URL', 'SNMP_URL'):
+        for key in ('JOB_URL', 'POWER_URL', 'SNMP_URL'):
             self.assertEqual(env[key], "''")
+        # GPU/Server open the bundled dashboards through a same-origin path, whatever the access address.
+        self.assertEqual(env['GPU_URL'], "'/grafana/d/dcgm/gpu?orgId=1&kiosk'")
+        self.assertEqual(env['NODE_URL'], "'/grafana/d/rYdddlPWk/server?orgId=1&kiosk'")
         # Commented defaults must not override backend defaults with empty values.
         self.assertFalse({'TD_API_KEY', 'SLURM_REST_USER_TOKEN', 'SLURM_REST_BASE_URL'} & set(env))
 
@@ -87,22 +91,39 @@ class RenderTest(unittest.TestCase):
                          ('true', 'Viewer'))
         self.assertEqual(grafana['GF_SECURITY_COOKIE_SECURE'], 'true')
         self.assertNotIn('GF_SECURITY_ADMIN_PASSWORD', grafana)
+        for name in ('datasources', 'dashboards', 'plugins', 'alerting'):
+            self.assertTrue((self.folder / 'provisioning' / name).is_dir(), name)
 
     def test_prometheus_reads_target_files_and_keeps_thirty_days(self):
         prometheus = self.render()['services']['prometheus']
         self.assertIn('--storage.tsdb.retention.time=30d', prometheus['command'])
         config = (self.folder / 'prometheus.yml').read_text()
-        for job in ('node', 'dcgm', 'slurm', 'ipmi'):
-            self.assertIn(f'job_name: {job}', config)
-            self.assertIn(f'/etc/prometheus/targets/{job}.yml', config)
-            target = self.folder / f'targets/{job}.yml'
+        for name, job in (('node', 'node exporter'), ('dcgm', 'dcgm exporter'), ('slurm', 'slurm'), ('ipmi', 'ipmi')):
+            self.assertIn(f"job_name: '{job}'", config)
+            self.assertIn(f'/etc/prometheus/targets/{name}.yml', config)
+            target = self.folder / f'targets/{name}.yml'
             self.assertEqual(target.read_text().splitlines()[-1], '[]')
             self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+
+    def test_bundled_dashboards_match_the_datasource_and_menu_addresses(self):
+        self.render()
+        datasource = json.loads((self.folder / 'provisioning/datasources/prometheus.yaml').read_text())['datasources'][0]
+        self.assertEqual((datasource['uid'], datasource['url']), (insight.DATASOURCE_UID, 'http://prometheus:9090'))
+        env = self.env('site.env')
+        for name, key in (('gpu.json', 'GPU_URL'), ('server.json', 'NODE_URL')):
+            shipped = (ROOT / 'dashboards' / name).read_text()
+            self.assertEqual((self.folder / 'dashboards' / name).read_text(), shipped)
+            dashboard = json.loads(shipped)
+            self.assertIn(f"/grafana/d/{dashboard['uid']}/", env[key])
+            # Every fixed Prometheus reference in the export must resolve to the provisioned datasource.
+            fixed = {uid for uid in re.findall(r'"type": "prometheus", "uid": "([^"$]+)"', json.dumps(dashboard))}
+            self.assertLessEqual(fixed, {insight.DATASOURCE_UID})
 
     def test_reconfigure_preserves_site_files_and_credentials(self):
         self.render()
         credentials = (self.folder / 'credentials.json').read_text()
         edited = {'site.env': "GPU_URL='/grafana/d/a/gpu'\n", 'prometheus.yml': '# edited\n',
+                  'dashboards/gpu.json': '{"uid": "dcgm", "title": "edited"}\n',
                   'targets/node.yml': "- targets: ['10.0.0.9:9100']\n",
                   'provisioning/datasources/prometheus.yaml': '{"edited": true}\n'}
         for name, value in edited.items():

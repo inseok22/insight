@@ -39,8 +39,9 @@ SITE_ENV = """\
 
 # 관제 화면 주소. 같은 서버 Grafana는 접속 주소가 바뀌어도 되도록 상대 경로를 씁니다.
 # 예: GPU_URL='/grafana/d/<uid>/<이름>?orgId=1&kiosk'
-GPU_URL=''
-NODE_URL=''
+# GPU, Server 는 번들에 포함된 대시보드(dashboards/gpu.json, server.json)를 가리킵니다.
+GPU_URL='/grafana/d/dcgm/gpu?orgId=1&kiosk'
+NODE_URL='/grafana/d/rYdddlPWk/server?orgId=1&kiosk'
 JOB_URL=''
 POWER_URL=''
 # Network: 주소를 넣으면 메뉴가 나타나고, 비우면 메뉴와 직접 경로가 함께 닫힙니다.
@@ -76,24 +77,33 @@ scrape_configs:
 %s"""
 
 PROMETHEUS_JOB = """\
-  - job_name: {job}
+  - job_name: '{job}'
+    scrape_interval: {interval}
     file_sd_configs:
-      - files: [/etc/prometheus/targets/{job}.yml]
+      - files: [/etc/prometheus/targets/{name}.yml]
         refresh_interval: 1m
 """
 
-# job name -> (exporter, default port)
-EXPORTERS = {'node': ('node_exporter', 9100), 'dcgm': ('dcgm-exporter', 9400),
-             'slurm': ('Slurm exporter', 8080), 'ipmi': ('ipmi_exporter', 9290)}
+# target file -> (job name, exporter, default port, scrape interval).
+# node/dcgm job names and intervals follow the monitoring setup the bundled dashboards were built on.
+EXPORTERS = {'node': ('node exporter', 'node_exporter', 9100, '15s'),
+             'dcgm': ('dcgm exporter', 'dcgm-exporter', 9400, '60s'),
+             'slurm': ('slurm', 'Slurm exporter', 8080, '15s'),
+             'ipmi': ('ipmi', 'ipmi_exporter', 9290, '60s')}
+# Dashboards exported from that setup reference this Prometheus datasource uid.
+DATASOURCE_UID = 'cf187kgi2k4xsd'
 
 TARGETS = """\
 # {exporter} 수집 대상. 저장하면 1분 안에 자동 반영됩니다 (재시작 불필요).
 # 기본 포트는 {port} 이며 실제 설치한 포트로 적습니다.
 # 이 서버 자신을 수집할 때는 localhost 가 아니라 서버 IP 또는 host.docker.internal 을 씁니다.
 #
-# - targets: ['10.0.0.11:{port}', '10.0.0.12:{port}']
+# - targets: ['10.0.0.11:{port}']
 #   labels:
-#     cluster: main
+#     hostname: GPU
+# - targets: ['10.0.0.12:{port}']
+#   labels:
+#     hostname: CPUNode1
 []
 """
 
@@ -265,23 +275,29 @@ def render(folder, manifest, host, domains, admin_hash, port=8443):
                  "GRANT ALL ON insight_admin.* TO 'insight'@'%';\nGRANT ALL ON desk_users.* TO 'insight'@'%';\n")
 
     if not (folder / 'prometheus.yml').exists():
-        write_public(folder / 'prometheus.yml',
-                     PROMETHEUS % ''.join(PROMETHEUS_JOB.format(job=job) for job in EXPORTERS))
-    for job, (exporter, default_port) in EXPORTERS.items():
-        if not (folder / f'targets/{job}.yml').exists():
-            write_public(folder / f'targets/{job}.yml', TARGETS.format(exporter=exporter, port=default_port))
+        write_public(folder / 'prometheus.yml', PROMETHEUS % ''.join(
+            PROMETHEUS_JOB.format(name=name, job=job, interval=interval)
+            for name, (job, _, _, interval) in EXPORTERS.items()))
+    for name, (_, exporter, default_port, _) in EXPORTERS.items():
+        if not (folder / f'targets/{name}.yml').exists():
+            write_public(folder / f'targets/{name}.yml', TARGETS.format(exporter=exporter, port=default_port))
     datasource = folder / 'provisioning/datasources/prometheus.yaml'
     if not datasource.exists():
         # Site-owned: change uid here if imported dashboards reference another datasource uid.
         public_json(datasource, {'apiVersion': 1, 'datasources': [{
-            'name': 'Prometheus', 'uid': 'prometheus', 'type': 'prometheus', 'access': 'proxy',
+            'name': 'prometheus', 'uid': DATASOURCE_UID, 'type': 'prometheus', 'access': 'proxy',
             'url': 'http://prometheus:9090', 'isDefault': True, 'editable': False}]})
     public_json(folder / 'provisioning/dashboards/provider.yaml', {'apiVersion': 1, 'providers': [{
         'name': 'insight', 'type': 'file', 'allowUiUpdates': True, 'updateIntervalSeconds': 30,
         'options': {'path': '/var/lib/grafana/dashboards'}}]})
-    for name in ('provisioning', 'dashboards', 'targets'):
+    # Empty plugins/alerting folders keep Grafana from logging missing-directory errors at startup.
+    for name in ('provisioning', 'provisioning/plugins', 'provisioning/alerting', 'dashboards', 'targets'):
         (folder / name).mkdir(exist_ok=True)
         (folder / name).chmod(0o755)
+    # Bundled dashboards are copied once; later edits or replacements in runtime/dashboards are kept.
+    for source in sorted((ROOT / 'dashboards').glob('*.json')):
+        if not (folder / 'dashboards' / source.name).exists():
+            write_public(folder / 'dashboards' / source.name, source.read_text())
     write_public(folder / 'nginx.conf', (ROOT / 'nginx.conf').read_text())
 
     prior = json.loads((folder / 'site.json').read_text()) if (folder / 'site.json').exists() else {}
@@ -431,7 +447,9 @@ def bundle(args):
             run(['docker', 'save', '-o', str(out / 'images.tar'), *refs])
         for name in BUNDLE_FILES:
             shutil.copyfile(ROOT / name, out / name)
-        public_json(out / 'SHA256.json', {p.name: checksum(p) for p in sorted(out.iterdir()) if p.is_file()})
+        shutil.copytree(ROOT / 'dashboards', out / 'dashboards')
+        public_json(out / 'SHA256.json', {p.relative_to(out).as_posix(): checksum(p)
+                                          for p in sorted(out.rglob('*')) if p.is_file()})
         print(f'납품 묶음 생성: {out}')
     except BaseException:
         (out / 'INCOMPLETE').write_text('Bundle generation failed. Do not deliver.\n')
@@ -445,7 +463,8 @@ def verify_bundle(folder):
     if not {'images.json', 'images.tar', *BUNDLE_FILES} <= set(checks):
         raise ValueError('Bundle checksum manifest is incomplete')
     for name, expected in checks.items():
-        if Path(name).name != name or checksum(folder / name) != expected:
+        parts = Path(name).parts
+        if Path(name).is_absolute() or '..' in parts or len(parts) > 2 or checksum(folder / name) != expected:
             raise ValueError(f'Checksum mismatch: {name}')
 
 
@@ -520,9 +539,10 @@ def check(args):
         counts = jobs.setdefault(target['labels'].get('job', '?'), [0, 0])
         counts[0 if target.get('health') == 'up' else 1] += 1
     print('기능:', ', '.join(sorted(features)))
-    for job in EXPORTERS:
+    for name, (job, *_) in EXPORTERS.items():
         up_count, down = jobs.get(job, [0, 0])
-        print(f'수집 {job}: 정상 {up_count}, 실패 {down}' + ('' if up_count + down else '  (targets 파일이 비어 있음)'))
+        print(f'수집 {job}: 정상 {up_count}, 실패 {down}'
+              + ('' if up_count + down else f'  (targets/{name}.yml 이 비어 있음)'))
     certificate = args.runtime / 'certs/server/server.crt'
     if expires_within(certificate, 0):
         print('주의: 서버 인증서가 만료되었습니다. renew-cert 를 실행하세요.')

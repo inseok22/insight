@@ -9,6 +9,8 @@ Insight 화면·API, MariaDB, Grafana, Prometheus, Nginx를 서버 한 대에 Do
 | 메뉴 | GPU, Server, Job, Power, (주소를 넣으면) Network, 가입신청 관리, 자원 예약 현황 |
 | 초기 계정 | Insight `admin` / `admin`, Grafana `admin` / `admin` — 첫 로그인 후 바로 변경 |
 | 인증서 | 설치 때 만드는 사설 CA(10년)와 서버 인증서(825일, 자동 재발급) |
+| 포함 버전 | Grafana 12.4.16, Prometheus 3.13.5, MariaDB 11.4.5 |
+| 포함 대시보드 | GPU(NVIDIA DCGM), Server(Node Exporter Full) — 설치 직후 메뉴에 연결됨 |
 
 ## 서버 준비물
 
@@ -52,6 +54,8 @@ python3 insight.py renew-cert --install-cron
 | `provisioning/datasources/prometheus.yaml` | 데이터소스 이름·uid | `python3 insight.py up` |
 
 - 관제 화면 주소는 `/grafana/d/<uid>/<이름>?orgId=1&kiosk` 같은 상대 경로로 적습니다. 접속 주소가 바뀌어도 그대로 동작합니다.
+- GPU, Server 주소는 포함된 대시보드로 미리 채워져 있습니다. Job, Power 는 대시보드를 `dashboards/`에 넣은 뒤 `JOB_URL`, `POWER_URL`에 주소를 적습니다.
+- 수집 job 이름은 `node exporter`, `dcgm exporter`, `slurm`, `ipmi` 입니다. 대상에는 `hostname` 라벨을 함께 적습니다(파일 안 예시 참고).
 - Network 메뉴는 `SNMP_URL`을 넣으면 나타나고 비우면 사라집니다.
 - 가져온 대시보드의 패널이 비어 있으면 대시보드 JSON이 가리키는 데이터소스 uid와 `prometheus.yaml`의 `uid`가 같은지 확인합니다.
 - Grafana는 로그인 없이 보기 전용입니다. 편집은 `https://<주소>:8443/grafana/login`에서 관리자로 로그인합니다.
