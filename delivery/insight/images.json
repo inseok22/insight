@@ -3,8 +3,6 @@
   "images": {
     "web": "tslurm-insight-web:2026-11-26",
     "backend": "tslurm-insight-backend:2026-11-26",
-    "mariadb": "mariadb:11.4.5",
-    "grafana": "grafana/grafana:12.4.16",
-    "prometheus": "prom/prometheus:v3.13.5"
+    "mariadb": "mariadb:11.4.5"
   }
 }

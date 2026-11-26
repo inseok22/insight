@@ -1,20 +1,36 @@
 # TSlurm Insight 납품 번들
 
-Insight 화면·API, MariaDB, Grafana, Prometheus, Nginx를 서버 한 대에 Docker Compose로 올립니다.
-밖으로 여는 포트는 **HTTPS 8443 하나**이고, Grafana는 같은 주소의 `/grafana/` 경로로 접속합니다.
+Insight 화면·API, MariaDB, Nginx를 서버 한 대에 Docker Compose로 올립니다.
+밖으로 여는 포트는 **HTTPS 8443 하나**입니다.
+
+Grafana와 Prometheus는 이 번들에 **들어 있지 않습니다.** 서버에 따로(systemctl) 올리고, Nginx가 같은 주소의 `/grafana/` 경로를 그 Grafana로 넘깁니다. 그래서 대시보드도 HTTPS로 열리고 Insight 화면 안(iframe)에서 막히지 않습니다.
 
 | 항목 | 값 |
 |---|---|
 | 접속 주소 | `https://<서버 IP 또는 도메인>:8443` |
+| Grafana 주소 | `https://<서버 IP 또는 도메인>:8443/grafana/` |
 | 메뉴 | GPU, Server, Job, Power, (주소를 넣으면) Network, 가입신청 관리, 자원 예약 현황 |
-| 초기 계정 | Insight `admin` / `admin`, Grafana `admin` / `admin` — 첫 로그인 후 바로 변경 |
+| 초기 계정 | Insight `admin` / `admin` — 첫 로그인 후 바로 변경 |
 | 인증서 | 설치 때 만드는 사설 CA(10년)와 서버 인증서(825일, 자동 재발급) |
-| 포함 버전 | Grafana 12.4.16, Prometheus 3.13.5, MariaDB 11.4.5 |
-| 포함 대시보드 | GPU(NVIDIA DCGM), Server(Node Exporter Full) — 설치 직후 메뉴에 연결됨 |
+| 포함 이미지 | Insight web(Nginx), Insight backend, MariaDB 11.4.5 |
 
 ## 서버 준비물
 
-Docker Engine, Docker Compose 플러그인, `python3`, `openssl`. 익스포터(node_exporter, dcgm-exporter, Slurm exporter, ipmi_exporter)는 각 노드에 따로 설치합니다.
+Docker Engine 20.10 이상, Docker Compose v2 플러그인, `python3`, `openssl`.
+Grafana, Prometheus, 익스포터는 따로 설치합니다.
+
+## Grafana 쪽에서 고칠 한 줄
+
+Grafana 설정 파일(예: `/opt/grafana/conf/defaults.ini`)의 `[server]` 항목에서 `root_url` 끝에 `grafana/`를 붙이고 Grafana를 다시 시작합니다.
+
+```ini
+root_url = %(protocol)s://%(domain)s:%(http_port)s/grafana/
+serve_from_sub_path = true
+```
+
+- 아래 값도 필요합니다. 기존 설정에 이미 들어 있으면 그대로 둡니다: `allow_embedding = true`, `[auth.anonymous]`의 `enabled = true`와 `org_role = Viewer`, `http_addr = 0.0.0.0`.
+- 고친 뒤 Grafana에 직접 들어갈 때 주소는 `http://<서버 IP>:3000/grafana/` 입니다.
+- Grafana가 3000번이 아니면 `configure`에 `--grafana 3001`처럼 포트를 알려 줍니다. 다른 서버에 있으면 `--grafana 10.0.0.20:3000`.
 
 ## 설치
 
@@ -29,7 +45,8 @@ python3 insight.py renew-cert --install-cron
 ```
 
 - 도메인으로 접속하려면 `configure`에 `--domain insight.example.com`을 추가합니다. 접속 PC에서 그 이름이 서버 IP로 풀려야 합니다(사내 DNS 또는 hosts 파일).
-- 포트를 바꾸려면 `--port`를 씁니다. IP·도메인·포트가 바뀌면 `configure`와 `up`을 다시 실행합니다. 기존 데이터와 현장 설정은 유지됩니다.
+- 포트를 바꾸려면 `--port`를 씁니다. IP·도메인·포트·Grafana 위치가 바뀌면 `configure`와 `up`을 다시 실행합니다. 기존 데이터와 현장 설정은 유지됩니다.
+- Grafana는 Insight보다 늦게 올려도 됩니다. `check`가 Grafana 연결 상태를 한 줄로 알려 줍니다.
 
 ## 접속 PC의 인증서 경고 없애기
 
@@ -43,25 +60,24 @@ python3 insight.py renew-cert --install-cron
 
 ## 현장에서 고치는 파일
 
-모두 `runtime/` 아래에 있고 `configure`를 다시 실행해도 덮어쓰지 않습니다.
+`runtime/site.env` 하나입니다. `configure`를 다시 실행해도 덮어쓰지 않습니다. 고친 뒤 `python3 insight.py up`을 실행하고 브라우저를 새로고침합니다.
 
-| 파일 | 내용 | 반영 방법 |
-|---|---|---|
-| `site.env` | 관제 화면 주소, 가입·자원예약·LSC 스위치, slurmrestd 연결 | `python3 insight.py up` 후 브라우저 새로고침 |
-| `targets/node.yml` 등 | 익스포터 수집 대상 `IP:포트` 목록 | 저장하면 1분 안에 자동 반영 |
-| `prometheus.yml` | 수집 job 정의 | `python3 insight.py up` |
-| `dashboards/*.json` | Grafana 대시보드 | 넣으면 30초 안에 자동 등록 |
-| `provisioning/datasources/prometheus.yaml` | 데이터소스 이름·uid | `python3 insight.py up` |
-
-- 관제 화면 주소는 `/grafana/d/<uid>/<이름>?orgId=1&kiosk` 같은 상대 경로로 적습니다. 접속 주소가 바뀌어도 그대로 동작합니다.
-- GPU, Server 주소는 포함된 대시보드로 미리 채워져 있습니다. Job, Power 는 대시보드를 `dashboards/`에 넣은 뒤 `JOB_URL`, `POWER_URL`에 주소를 적습니다.
-- 수집 job 이름은 `node exporter`, `dcgm exporter`, `slurm`, `ipmi` 입니다. 대상에는 `hostname` 라벨을 함께 적습니다(파일 안 예시 참고).
+- 관제 화면 주소는 Grafana 주소창의 `/d/<uid>/<이름>` 앞에 `/grafana`를 붙이고 뒤에 `?orgId=1&kiosk`를 붙여 적습니다. 예: `JOB_URL='/grafana/d/abc123/job?orgId=1&kiosk'`. 접속 주소가 바뀌어도 그대로 동작합니다.
+- GPU, Server 주소는 기존 Grafana 대시보드(uid `dcgm`, `rYdddlPWk`) 기준으로 미리 채워져 있습니다. uid가 다르면 고칩니다.
 - Network 메뉴는 `SNMP_URL`을 넣으면 나타나고 비우면 사라집니다.
-- 가져온 대시보드의 패널이 비어 있으면 대시보드 JSON이 가리키는 데이터소스 uid와 `prometheus.yaml`의 `uid`가 같은지 확인합니다.
-- Grafana는 로그인 없이 보기 전용입니다. 편집은 `https://<주소>:8443/grafana/login`에서 관리자로 로그인합니다.
+- 가입·자원예약·LSC 스위치와 slurmrestd 연결도 이 파일에 있습니다.
+
+## Grafana 화면이 안 나올 때
+
+| `check` 출력 | 볼 곳 |
+|---|---|
+| 연결되지 않습니다 | `systemctl status grafana`, Grafana 포트와 `--grafana` 값, 방화벽 |
+| `/grafana/` 경로로 제공되지 않습니다 | 위 `root_url` 한 줄과 Grafana 재시작 |
+
+방화벽(ufw, firewalld)을 쓰는 서버는 Docker 대역에서 Grafana 포트로 들어오는 연결을 허용해야 합니다. 예: `ufw allow from 172.16.0.0/12 to any port 3000 proto tcp`.
 
 ## 주의
 
-- `docker compose down -v`는 DB, Grafana, 수집 데이터를 모두 지웁니다. 중지는 `docker compose -f runtime/compose.json stop`을 씁니다.
+- `docker compose down -v`는 Insight DB를 지웁니다. 중지는 `docker compose -f runtime/compose.json stop`을 씁니다.
 - `runtime/`에는 DB 비밀번호, JWT 키, CA 개인키가 있습니다. 통째로 복사하거나 공유하지 않습니다.
-- Prometheus 데이터는 30일 보관합니다.
+- 번들을 새 폴더에 다시 풀어 설치할 때는 이전 폴더의 `runtime/`을 새 폴더로 옮긴 뒤 `configure`를 실행합니다. 옮기지 않으면 DB 비밀번호가 새로 만들어져 기존 DB에 접속하지 못합니다.

@@ -1,7 +1,6 @@
 import importlib.util
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
@@ -32,8 +31,8 @@ class RenderTest(unittest.TestCase):
             setattr(self, name, patcher.start())
             self.addCleanup(patcher.stop)
 
-    def render(self, host='10.2.3.4', domains=(), port=8443):
-        insight.render(self.folder, self.manifest, host, list(domains), self.hash, port)
+    def render(self, host='10.2.3.4', domains=(), port=8443, grafana=None):
+        insight.render(self.folder, self.manifest, host, list(domains), self.hash, port, grafana)
         return json.loads((self.folder / 'compose.json').read_text())
 
     def env(self, name='backend.env'):
@@ -44,8 +43,7 @@ class RenderTest(unittest.TestCase):
         services = self.render()['services']
         self.assertEqual(set(services), insight.SERVICES)
         self.assertEqual(services['web']['ports'], ['8443:8443'])
-        self.assertEqual(services['prometheus']['ports'], ['127.0.0.1:19090:9090'])
-        for name in ('mariadb', 'backend', 'grafana'):
+        for name in ('mariadb', 'backend'):
             self.assertNotIn('ports', services[name])
         self.assertEqual(self.render(port=9443)['services']['web']['ports'], ['9443:8443'])
         nginx = (self.folder / 'nginx.conf').read_text()
@@ -77,55 +75,44 @@ class RenderTest(unittest.TestCase):
                          ('true', 'true', 'false'))
         for key in ('JOB_URL', 'POWER_URL', 'SNMP_URL'):
             self.assertEqual(env[key], "''")
-        # GPU/Server open the bundled dashboards through a same-origin path, whatever the access address.
+        # GPU/Server open the existing Grafana dashboards through a same-origin path, whatever the access address.
         self.assertEqual(env['GPU_URL'], "'/grafana/d/dcgm/gpu?orgId=1&kiosk'")
         self.assertEqual(env['NODE_URL'], "'/grafana/d/rYdddlPWk/server?orgId=1&kiosk'")
         # Commented defaults must not override backend defaults with empty values.
         self.assertFalse({'TD_API_KEY', 'SLURM_REST_USER_TOKEN', 'SLURM_REST_BASE_URL'} & set(env))
 
-    def test_grafana_is_view_only_under_the_same_origin_subpath(self):
-        grafana = self.render(domains=['insight.example.test'])['services']['grafana']['environment']
-        self.assertEqual(grafana['GF_SERVER_ROOT_URL'], 'https://insight.example.test:8443/grafana/')
-        self.assertEqual(grafana['GF_SERVER_SERVE_FROM_SUB_PATH'], 'true')
-        self.assertEqual((grafana['GF_AUTH_ANONYMOUS_ENABLED'], grafana['GF_AUTH_ANONYMOUS_ORG_ROLE']),
-                         ('true', 'Viewer'))
-        self.assertEqual(grafana['GF_SECURITY_COOKIE_SECURE'], 'true')
-        self.assertNotIn('GF_SECURITY_ADMIN_PASSWORD', grafana)
-        for name in ('datasources', 'dashboards', 'plugins', 'alerting'):
-            self.assertTrue((self.folder / 'provisioning' / name).is_dir(), name)
+    def test_grafana_and_prometheus_are_not_part_of_the_bundle(self):
+        compose = self.render()
+        self.assertEqual(set(compose['services']), {'web', 'backend', 'mariadb'})
+        self.assertEqual(compose['volumes'], {'db': {}})
+        for name in ('prometheus.yml', 'targets', 'dashboards', 'provisioning'):
+            self.assertFalse((self.folder / name).exists(), name)
+        self.assertFalse((ROOT / 'dashboards').exists())
 
-    def test_prometheus_reads_target_files_and_keeps_thirty_days(self):
-        prometheus = self.render()['services']['prometheus']
-        self.assertIn('--storage.tsdb.retention.time=30d', prometheus['command'])
-        config = (self.folder / 'prometheus.yml').read_text()
-        for name, job in (('node', 'node exporter'), ('dcgm', 'dcgm exporter'), ('slurm', 'slurm'), ('ipmi', 'ipmi')):
-            self.assertIn(f"job_name: '{job}'", config)
-            self.assertIn(f'/etc/prometheus/targets/{name}.yml', config)
-            target = self.folder / f'targets/{name}.yml'
-            self.assertEqual(target.read_text().splitlines()[-1], '[]')
-            self.assertEqual(target.stat().st_mode & 0o777, 0o644)
-
-    def test_bundled_dashboards_match_the_datasource_and_menu_addresses(self):
-        self.render()
-        datasource = json.loads((self.folder / 'provisioning/datasources/prometheus.yaml').read_text())['datasources'][0]
-        self.assertEqual((datasource['uid'], datasource['url']), (insight.DATASOURCE_UID, 'http://prometheus:9090'))
-        env = self.env('site.env')
-        for name, key in (('gpu.json', 'GPU_URL'), ('server.json', 'NODE_URL')):
-            shipped = (ROOT / 'dashboards' / name).read_text()
-            self.assertEqual((self.folder / 'dashboards' / name).read_text(), shipped)
-            dashboard = json.loads(shipped)
-            self.assertIn(f"/grafana/d/{dashboard['uid']}/", env[key])
-            # Every fixed Prometheus reference in the export must resolve to the provisioned datasource.
-            fixed = {uid for uid in re.findall(r'"type": "prometheus", "uid": "([^"$]+)"', json.dumps(dashboard))}
-            self.assertLessEqual(fixed, {insight.DATASOURCE_UID})
+    def test_grafana_path_is_forwarded_to_the_server_installation(self):
+        web = self.render()['services']['web']
+        self.assertEqual(web['extra_hosts'], ['host.docker.internal:host-gateway'])
+        self.assertEqual(set(web['depends_on']), {'backend'})
+        for value, upstream in ((None, 'host.docker.internal:3000'), ('3001', 'host.docker.internal:3001'),
+                                ('localhost:3001', 'host.docker.internal:3001'),
+                                ('127.0.0.1:3000', 'host.docker.internal:3000'), ('10.0.0.5:3000', '10.0.0.5:3000')):
+            with self.subTest(value=value):
+                self.render(grafana=value)
+                nginx = (self.folder / 'nginx.conf').read_text()
+                self.assertIn(f'proxy_pass http://{upstream};', nginx)
+                self.assertNotIn('__GRAFANA__', nginx)
+                self.assertEqual(json.loads((self.folder / 'site.json').read_text())['grafana'], upstream)
+        # The value lands in the Nginx configuration: nothing but a port or IPv4:port is accepted.
+        for value in ('grafana.example.test:3000', '10.0.0.5', '10.0.0.5:0', '10.0.0.5:70000',
+                      '3000; return 200', '10.0.0.5:3000/x', 'http://10.0.0.5:3000', '[::1]:3000'):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    self.render(grafana=value)
 
     def test_reconfigure_preserves_site_files_and_credentials(self):
         self.render()
         credentials = (self.folder / 'credentials.json').read_text()
-        edited = {'site.env': "GPU_URL='/grafana/d/a/gpu'\n", 'prometheus.yml': '# edited\n',
-                  'dashboards/gpu.json': '{"uid": "dcgm", "title": "edited"}\n',
-                  'targets/node.yml': "- targets: ['10.0.0.9:9100']\n",
-                  'provisioning/datasources/prometheus.yaml': '{"edited": true}\n'}
+        edited = {'site.env': "GPU_URL='/grafana/d/a/gpu'\n"}
         for name, value in edited.items():
             (self.folder / name).write_text(value)
         self.render(host='10.9.9.9', domains=['new.example.test'])
@@ -159,7 +146,8 @@ class RenderTest(unittest.TestCase):
         path = Path(self.tmp.name) / 'images.json'
         for images in ({**self.manifest['images'], 'web': 'example/web:latest'},
                        {**self.manifest['images'], 'web': 'example/web'},
-                       {key: value for key, value in self.manifest['images'].items() if key != 'grafana'}):
+                       {key: value for key, value in self.manifest['images'].items() if key != 'mariadb'},
+                       {**self.manifest['images'], 'grafana': 'grafana/grafana:12.2.0'}):
             path.write_text(json.dumps({'platform': 'linux/amd64', 'images': images}))
             with self.assertRaises(ValueError):
                 insight.read_manifest(path)

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""TSlurm Insight delivery tooling: HTTPS 8443, private CA, Grafana and Prometheus in one Compose project.
+"""TSlurm Insight delivery tooling: HTTPS 8443, private CA, Insight behind Nginx in one Compose project.
+
+Grafana and Prometheus are installed on the server separately (systemd); Nginx forwards /grafana/ to that Grafana.
 
 Only `bundle` accesses image/package registries. Everything else works from the bundle directory.
 """
@@ -20,11 +22,14 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.parse
+import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent
-SERVICES = {'web', 'backend', 'mariadb', 'grafana', 'prometheus'}
+SERVICES = {'web', 'backend', 'mariadb'}
+# Grafana runs on the server itself; containers reach the server through this name.
+SERVER = 'host.docker.internal'
+GRAFANA_PORT = 3000
 CA_DAYS = 3650
 # Apple platforms reject server certificates valid for more than 825 days.
 SERVER_DAYS = 825
@@ -37,9 +42,9 @@ SITE_ENV = """\
 # 수정 후 반영: python3 insight.py up   (브라우저는 새로고침)
 # 값에 & ? $ 가 들어가므로 작은따옴표로 감쌉니다.
 
-# 관제 화면 주소. 같은 서버 Grafana는 접속 주소가 바뀌어도 되도록 상대 경로를 씁니다.
-# 예: GPU_URL='/grafana/d/<uid>/<이름>?orgId=1&kiosk'
-# GPU, Server 는 번들에 포함된 대시보드(dashboards/gpu.json, server.json)를 가리킵니다.
+# 관제 화면 주소. 서버에 따로 올린 Grafana를 같은 주소의 /grafana/ 로 보여 줍니다.
+# Grafana 주소창의 /d/<uid>/<이름> 앞에 /grafana 를 붙이고 뒤에 ?orgId=1&kiosk 를 붙입니다.
+# GPU, Server 는 기존 Grafana 대시보드(uid dcgm, rYdddlPWk) 기준입니다. uid가 다르면 고칩니다.
 GPU_URL='/grafana/d/dcgm/gpu?orgId=1&kiosk'
 NODE_URL='/grafana/d/rYdddlPWk/server?orgId=1&kiosk'
 JOB_URL=''
@@ -66,48 +71,6 @@ RESOURCE_RESERVATIONS_ENABLED=true
 #TD_API_KEY=
 """
 
-PROMETHEUS = """\
-# 현장 설정 파일입니다. configure 를 다시 실행해도 덮어쓰지 않습니다.
-# 수집 대상은 targets/ 아래 파일에 적습니다. 이 파일을 고친 경우에만 재시작이 필요합니다:
-#   python3 insight.py up
-global:
-  scrape_interval: 15s
-
-scrape_configs:
-%s"""
-
-PROMETHEUS_JOB = """\
-  - job_name: '{job}'
-    scrape_interval: {interval}
-    file_sd_configs:
-      - files: [/etc/prometheus/targets/{name}.yml]
-        refresh_interval: 1m
-"""
-
-# target file -> (job name, exporter, default port, scrape interval).
-# node/dcgm job names and intervals follow the monitoring setup the bundled dashboards were built on.
-EXPORTERS = {'node': ('node exporter', 'node_exporter', 9100, '15s'),
-             'dcgm': ('dcgm exporter', 'dcgm-exporter', 9400, '60s'),
-             'slurm': ('slurm', 'Slurm exporter', 8080, '15s'),
-             'ipmi': ('ipmi', 'ipmi_exporter', 9290, '60s')}
-# Dashboards exported from that setup reference this Prometheus datasource uid.
-DATASOURCE_UID = 'cf187kgi2k4xsd'
-
-TARGETS = """\
-# {exporter} 수집 대상. 저장하면 1분 안에 자동 반영됩니다 (재시작 불필요).
-# 기본 포트는 {port} 이며 실제 설치한 포트로 적습니다.
-# 이 서버 자신을 수집할 때는 localhost 가 아니라 서버 IP 또는 host.docker.internal 을 씁니다.
-#
-# - targets: ['10.0.0.11:{port}']
-#   labels:
-#     hostname: GPU
-# - targets: ['10.0.0.12:{port}']
-#   labels:
-#     hostname: CPUNode1
-[]
-"""
-
-
 def run(args, **kwargs):
     return subprocess.run(args, check=True, text=True, **kwargs)
 
@@ -121,7 +84,7 @@ def write_private(path, value):
 
 
 def write_public(path, value):
-    """Containers run as other users (grafana 472, prometheus 65534): do not depend on the host umask."""
+    """Containers run as other users (nginx, mysql): do not depend on the host umask."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(value)
     path.chmod(0o644)
@@ -146,7 +109,7 @@ def password_hash(password):
 def read_manifest(path):
     data = json.loads(path.read_text())
     if data.get('platform') not in ('linux/amd64', 'linux/arm64') or set(data.get('images', {})) != SERVICES:
-        raise ValueError('Manifest requires platform linux/amd64 or linux/arm64 and all five images')
+        raise ValueError('Manifest requires platform linux/amd64 or linux/arm64 and exactly the web, backend and mariadb images')
     for name, image in data['images'].items():
         if not isinstance(image, str) or any(c.isspace() for c in image) or image.startswith('-'):
             raise ValueError(f'{name}: invalid image reference')
@@ -166,6 +129,22 @@ def site_names(host, domains):
         if domain not in cleaned:
             cleaned.append(domain)
     return host, cleaned
+
+
+def grafana_upstream(value):
+    """Where Nginx forwards /grafana/: a bare port is Grafana on this server, or IPv4:port for another one."""
+    value = str(value or GRAFANA_PORT).strip().lower()
+    address, _, port = value.rpartition(':')
+    if address in ('', 'localhost', '127.0.0.1', SERVER):
+        address = SERVER  # inside the container, localhost would be Nginx itself
+    else:
+        try:
+            address = str(ipaddress.IPv4Address(address))
+        except ValueError:
+            raise ValueError(f'Grafana 주소는 포트 또는 IPv4:포트 로 적습니다: {value!r}') from None
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ValueError(f'Grafana 포트가 올바르지 않습니다: {value!r}')
+    return f'{address}:{int(port)}'
 
 
 def openssl(*args):
@@ -239,8 +218,9 @@ def expires_within(certificate, days):
     return result.returncode != 0
 
 
-def render(folder, manifest, host, domains, admin_hash, port=8443):
+def render(folder, manifest, host, domains, admin_hash, port=8443, grafana=None):
     host, domains = site_names(host, domains)
+    grafana = grafana_upstream(grafana)
     if not 1024 <= port <= 65535:
         raise ValueError('Web port must be between 1024 and 65535')
     folder.mkdir(parents=True, exist_ok=True)
@@ -274,31 +254,7 @@ def render(folder, manifest, host, domains, admin_hash, port=8443):
                  f"CREATE USER IF NOT EXISTS 'insight'@'%' IDENTIFIED BY PASSWORD '{db_hash}';\n"
                  "GRANT ALL ON insight_admin.* TO 'insight'@'%';\nGRANT ALL ON desk_users.* TO 'insight'@'%';\n")
 
-    if not (folder / 'prometheus.yml').exists():
-        write_public(folder / 'prometheus.yml', PROMETHEUS % ''.join(
-            PROMETHEUS_JOB.format(name=name, job=job, interval=interval)
-            for name, (job, _, _, interval) in EXPORTERS.items()))
-    for name, (_, exporter, default_port, _) in EXPORTERS.items():
-        if not (folder / f'targets/{name}.yml').exists():
-            write_public(folder / f'targets/{name}.yml', TARGETS.format(exporter=exporter, port=default_port))
-    datasource = folder / 'provisioning/datasources/prometheus.yaml'
-    if not datasource.exists():
-        # Site-owned: change uid here if imported dashboards reference another datasource uid.
-        public_json(datasource, {'apiVersion': 1, 'datasources': [{
-            'name': 'prometheus', 'uid': DATASOURCE_UID, 'type': 'prometheus', 'access': 'proxy',
-            'url': 'http://prometheus:9090', 'isDefault': True, 'editable': False}]})
-    public_json(folder / 'provisioning/dashboards/provider.yaml', {'apiVersion': 1, 'providers': [{
-        'name': 'insight', 'type': 'file', 'allowUiUpdates': True, 'updateIntervalSeconds': 30,
-        'options': {'path': '/var/lib/grafana/dashboards'}}]})
-    # Empty plugins/alerting folders keep Grafana from logging missing-directory errors at startup.
-    for name in ('provisioning', 'provisioning/plugins', 'provisioning/alerting', 'dashboards', 'targets'):
-        (folder / name).mkdir(exist_ok=True)
-        (folder / name).chmod(0o755)
-    # Bundled dashboards are copied once; later edits or replacements in runtime/dashboards are kept.
-    for source in sorted((ROOT / 'dashboards').glob('*.json')):
-        if not (folder / 'dashboards' / source.name).exists():
-            write_public(folder / 'dashboards' / source.name, source.read_text())
-    write_public(folder / 'nginx.conf', (ROOT / 'nginx.conf').read_text())
+    write_public(folder / 'nginx.conf', (ROOT / 'nginx.conf').read_text().replace('__GRAFANA__', grafana))
 
     prior = json.loads((folder / 'site.json').read_text()) if (folder / 'site.json').exists() else {}
     created = issue_ca(folder, host)
@@ -323,28 +279,13 @@ def render(folder, manifest, host, domains, admin_hash, port=8443):
         # The only port reachable from outside the server.
         'web': service('web', ports=[f'{port}:8443'],
             volumes=['./nginx.conf:/etc/nginx/conf.d/default.conf:ro', './certs/server:/etc/nginx/certs:ro'],
-            depends_on={'backend': {'condition': 'service_healthy'}, 'grafana': {'condition': 'service_started'}}),
-        'grafana': service('grafana', environment={
-            'GF_SERVER_ROOT_URL': f'{origins[0]}/grafana/', 'GF_SERVER_SERVE_FROM_SUB_PATH': 'true',
-            'GF_SECURITY_ALLOW_EMBEDDING': 'true', 'GF_SECURITY_COOKIE_SECURE': 'true',
-            # 로그인 없이 보기 전용. 편집·가져오기는 /grafana/login 의 관리자 계정으로 한다.
-            'GF_AUTH_ANONYMOUS_ENABLED': 'true', 'GF_AUTH_ANONYMOUS_ORG_ROLE': 'Viewer',
-            'GF_USERS_ALLOW_SIGN_UP': 'false',
-            'GF_ANALYTICS_REPORTING_ENABLED': 'false', 'GF_ANALYTICS_CHECK_FOR_UPDATES': 'false',
-            'GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES': 'false'},
-            volumes=['grafana:/var/lib/grafana', './provisioning:/etc/grafana/provisioning:ro',
-                     './dashboards:/var/lib/grafana/dashboards:ro']),
-        # Loopback only, for `check` and on-server troubleshooting.
-        'prometheus': service('prometheus', ports=['127.0.0.1:19090:9090'],
-            command=['--config.file=/etc/prometheus/prometheus.yml', '--storage.tsdb.path=/prometheus',
-                     '--storage.tsdb.retention.time=30d'],
-            extra_hosts=['host.docker.internal:host-gateway'],
-            volumes=['./prometheus.yml:/etc/prometheus/prometheus.yml:ro',
-                     './targets:/etc/prometheus/targets:ro', 'metrics:/prometheus']),
+            # /grafana/ is forwarded to the Grafana installed on the server; it may start later than this stack.
+            extra_hosts=[f'{SERVER}:host-gateway'],
+            depends_on={'backend': {'condition': 'service_healthy'}}),
     }
-    public_json(folder / 'compose.json', {'name': 'tslurm-insight', 'services': services,
-                                          'volumes': {'db': {}, 'grafana': {}, 'metrics': {}}})
-    private_json(folder / 'site.json', {'host': host, 'domains': domains, 'port': port, 'admin_hash': admin_hash})
+    public_json(folder / 'compose.json', {'name': 'tslurm-insight', 'services': services, 'volumes': {'db': {}}})
+    private_json(folder / 'site.json', {'host': host, 'domains': domains, 'port': port, 'grafana': grafana,
+                                        'admin_hash': admin_hash})
 
 
 def compose(folder, *args, **kwargs):
@@ -371,14 +312,16 @@ def configure(args):
     else:
         # 초기 계정 admin/admin. 해시만 저장하며, 최초 로그인 후 변경해야 한다.
         admin_hash = prior.get('admin_hash') or password_hash('admin')
-    render(args.runtime, manifest, host, domains, admin_hash, args.port or prior.get('port', 8443))
+    render(args.runtime, manifest, host, domains, admin_hash, args.port or prior.get('port', 8443),
+           args.grafana or prior.get('grafana'))
     compose(args.runtime, 'config', '--quiet')
     data = site(args.runtime)
     print('설정 생성 완료.')
     for name in [*data['domains'], data['host']]:
         print(f"  접속 주소: https://{name}:{data['port']}")
     print(f"  PC에 한 번 신뢰 등록할 CA 인증서: {args.runtime / 'certs/ca/ca.crt'}")
-    print(f"  현장 설정: {args.runtime / 'site.env'}, 수집 대상: {args.runtime / 'targets'}/")
+    print(f"  /grafana/ 연결 대상: {data['grafana'].replace(SERVER, '이 서버')}  (Grafana root_url 은 /grafana/ 로 끝나야 함)")
+    print(f"  현장 설정: {args.runtime / 'site.env'}")
 
 
 def inspect_image(ref, platform):
@@ -447,7 +390,6 @@ def bundle(args):
             run(['docker', 'save', '-o', str(out / 'images.tar'), *refs])
         for name in BUNDLE_FILES:
             shutil.copyfile(ROOT / name, out / name)
-        shutil.copytree(ROOT / 'dashboards', out / 'dashboards')
         public_json(out / 'SHA256.json', {p.relative_to(out).as_posix(): checksum(p)
                                           for p in sorted(out.rglob('*')) if p.is_file()})
         print(f'납품 묶음 생성: {out}')
@@ -510,6 +452,26 @@ def fetch(folder, path, seconds=120):
             time.sleep(2)
 
 
+def grafana_status(folder):
+    """Grafana is outside this bundle: report how it answers through /grafana/ instead of failing Insight."""
+    data = site(folder)
+    target = data.get('grafana', f'{SERVER}:{GRAFANA_PORT}').replace(SERVER, '이 서버')
+    context = ssl.create_default_context(cafile=str(folder / 'certs/ca/ca.crt'))
+    try:
+        with urllib.request.urlopen(f"https://127.0.0.1:{data['port']}/grafana/api/health",
+                                    timeout=5, context=context) as response:
+            if json.load(response).get('database') == 'ok':
+                return f'Grafana: 정상 ({target})'
+    except urllib.error.HTTPError as error:
+        if error.code in (502, 504):
+            return (f'Grafana: 주의 - {target} 에 연결되지 않습니다. '
+                    'systemctl status grafana, 포트, 방화벽(Docker 대역 -> 서버)을 확인하세요.')
+    except (OSError, ValueError):
+        pass
+    return ('Grafana: 주의 - 응답은 오지만 /grafana/ 경로로 제공되지 않습니다. '
+            'Grafana 설정의 root_url 이 /grafana/ 로 끝나는지, serve_from_sub_path = true 인지 확인하세요.')
+
+
 def up(args):
     manifest = read_manifest(args.manifest)
     check_host(manifest, args.allow_emulation)
@@ -517,9 +479,9 @@ def up(args):
     compose(args.runtime, 'config', '--quiet')
     compose(args.runtime, 'up', '-d', '--force-recreate', '--no-build', '--pull', 'never', '--remove-orphans')
     fetch(args.runtime, '/api/v1/health', seconds=240)
-    fetch(args.runtime, '/grafana/api/health', seconds=120)
     data = site(args.runtime)
     print(f"서비스 기동 완료: https://{([*data['domains'], data['host']])[0]}:{data['port']}  (점검: python3 insight.py check)")
+    print(grafana_status(args.runtime))
 
 
 def check(args):
@@ -530,25 +492,14 @@ def check(args):
     if product.get('product_name') != 'TSlurm Insight' or not {'gpu', 'server', 'job', 'power'} <= features \
             or not features <= allowed:
         raise ValueError('Unexpected product configuration')
-    if fetch(args.runtime, '/grafana/api/health', seconds=20).get('database') != 'ok':
-        raise ValueError('Grafana is not healthy')
-    with urllib.request.urlopen('http://127.0.0.1:19090/api/v1/targets?state=active', timeout=10) as response:
-        targets = json.load(response)['data']['activeTargets']
-    jobs = {}
-    for target in targets:
-        counts = jobs.setdefault(target['labels'].get('job', '?'), [0, 0])
-        counts[0 if target.get('health') == 'up' else 1] += 1
     print('기능:', ', '.join(sorted(features)))
-    for name, (job, *_) in EXPORTERS.items():
-        up_count, down = jobs.get(job, [0, 0])
-        print(f'수집 {job}: 정상 {up_count}, 실패 {down}'
-              + ('' if up_count + down else f'  (targets/{name}.yml 이 비어 있음)'))
+    print(grafana_status(args.runtime))
     certificate = args.runtime / 'certs/server/server.crt'
     if expires_within(certificate, 0):
         print('주의: 서버 인증서가 만료되었습니다. renew-cert 를 실행하세요.')
     elif expires_within(certificate, RENEW_BEFORE_DAYS):
         print(f'주의: 서버 인증서가 {RENEW_BEFORE_DAYS}일 안에 만료됩니다. renew-cert 를 실행하세요.')
-    print('PASS: HTTPS, Insight API, Grafana 응답 확인. 브라우저 로그인과 대시보드 화면은 직접 확인합니다.')
+    print('PASS: HTTPS, Insight API 응답 확인. 브라우저 로그인과 대시보드 화면은 직접 확인합니다.')
 
 
 def renew_cert(args):
@@ -588,6 +539,7 @@ def main():
     c.add_argument('--host', help='서버 IPv4')
     c.add_argument('--domain', action='append', help='접속에 쓸 도메인 (여러 번 지정 가능)')
     c.add_argument('--port', type=int)
+    c.add_argument('--grafana', help='서버에 올린 Grafana 포트 (기본 3000). 다른 서버면 IPv4:포트')
     c.add_argument('--admin-password-prompt', action='store_true', help='초기 admin 비밀번호를 직접 입력')
     b = sub.add_parser('bundle', help='이미지 빌드·내려받기 후 납품 묶음 생성 (인터넷 필요)')
     b.add_argument('--output', type=Path, required=True)
