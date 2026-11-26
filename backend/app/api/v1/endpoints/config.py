@@ -40,7 +40,7 @@ def read_frontend_config(_: ActiveAdminDep) -> FrontendConfigResponse:
         ) for key in settings.terminal_targets_list
     ] if "terminal" in product["features"] else []
     return FrontendConfigResponse(
-        dashboard_layout="single-dashboard" if settings.monitoring_scope == "kac" else
+        dashboard_layout="single-dashboard" if settings.monitoring_scope in {"kac", "insight"} else
             "single-server" if settings.monitoring_scope == "gpu_llm" else "eicn",
         **product, dashboards=dashboards, dashboard_targets=dashboard_targets,
         terminals=terminals,

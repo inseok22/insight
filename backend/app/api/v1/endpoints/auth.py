@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_admin_db, get_user_db
 from app.dependencies.auth import ActiveAdminDep
+from app.dependencies.features import require_feature
 from app.schemas.auth import AuthenticatedUserResponse, LoginRequest, RegisterRequest, TokenResponse
 from app.schemas.user import UserCreate, UserRead
 from app.services.auth_service import build_token_response
@@ -37,8 +38,9 @@ def issue_token(form_data: Annotated[OAuth2PasswordRequestForm, Depends()], db: 
     return build_token_response(admin)
 
 
-# EICN 납품: 공개 가입신청 API 등록 비활성화.
-# @router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
+# 공개 가입신청 API: signup 기능이 꺼진 납품 구성에서는 404로 응답한다.
+@router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED,
+             dependencies=[Depends(require_feature("signup", hidden=True))])
 def register(payload: RegisterRequest, db: UserDbDep) -> UserRead:
     user_data = UserCreate(
         username=payload.username,

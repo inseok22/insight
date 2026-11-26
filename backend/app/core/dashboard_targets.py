@@ -24,6 +24,11 @@ class DashboardTarget(BaseModel):
     @field_validator("url")
     @classmethod
     def http_url(cls, value: str) -> str:
+        # 같은 출처 경로(/grafana/d/...)는 접속 주소(IP·도메인·포트)가 바뀌어도 그대로 동작한다.
+        if value.startswith("/"):
+            if value.startswith("//") or "\\" in value or any(c.isspace() for c in value):
+                raise ValueError("Dashboard path must be a same-origin path")
+            return value
         parsed = urlsplit(value)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise ValueError("Dashboard URL must be an absolute HTTP(S) URL")
@@ -48,6 +53,6 @@ def parse_dashboard_targets(value: str | None, name: str) -> list[DashboardTarge
     except (ValueError, TypeError):
         # Do not include raw configuration/URLs in startup error messages.
         raise ValueError(
-            "Expected an HTTP(S) URL or JSON array of {id, name, url}; "
+            "Expected an HTTP(S) URL, a same-origin path or JSON array of {id, name, url}; "
             "fields must be non-empty and IDs unique, without URL credentials"
         ) from None

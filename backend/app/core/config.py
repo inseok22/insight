@@ -21,8 +21,10 @@ class Settings(BaseSettings):
     debug: bool = False
     backend_port: int = Field(default=18000, ge=1, le=65535)
     product_profile: Literal["hpc", "llm"] = "llm"
-    monitoring_scope: Literal["profile", "gpu_llm", "kac"] = "profile"
+    monitoring_scope: Literal["profile", "gpu_llm", "kac", "insight"] = "profile"
     resource_reservations_enabled: bool = True
+    # 가입신청·승인 관리. insight 범위에서만 적용되며 기본값은 기존 납품과 같은 비활성이다.
+    signup_enabled: bool = False
     terminal_enabled: bool = True
 
     # Shared demo chat; deployment-specific connections stay in backend environment settings.
@@ -100,9 +102,9 @@ class Settings(BaseSettings):
     @field_validator("gpu_url", "node_url", "vllm_url")
     @classmethod
     def validate_dashboard_targets(cls, value: str | None, info: ValidationInfo) -> str | None:
-        is_kac = info.data.get("monitoring_scope") == "kac"
-        if is_kac and value and value.strip().startswith("["):
-            raise ValueError("KAC GPU_URL/NODE_URL/VLLM_URL must each be one HTTP(S) URL or empty; replace the old service list")
+        single_url = info.data.get("monitoring_scope") in {"kac", "insight"}
+        if single_url and value and value.strip().startswith("["):
+            raise ValueError("KAC/Insight GPU_URL/NODE_URL/VLLM_URL must each be one HTTP(S) URL or empty; replace the old service list")
         parse_dashboard_targets(value, "Dashboard")
         return value
 

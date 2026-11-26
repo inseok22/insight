@@ -5,13 +5,15 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_user_db
 from app.dependencies.auth import AdminUserDep
+from app.dependencies.features import require_feature
 from app.models.user import ApprovalStatus
 from app.schemas.auth import MessageResponse
 from app.schemas.user import UserAdminRead, UserApprovalPatch, UserCreate, UserRead
 from app.services.lsc_sync import run_lsc_sync
 from app.services.user_service import approve_user, create_user, get_user_by_id, list_users, reject_user
 
-router = APIRouter(prefix="/users", tags=["users"])
+router = APIRouter(prefix="/users", tags=["users"],
+                   dependencies=[Depends(require_feature("signup", hidden=True))])
 UserDbDep = Annotated[Session, Depends(get_user_db)]
 
 
@@ -41,6 +43,8 @@ def patch_user_approval(user_id: int, payload: UserApprovalPatch, current_admin:
             approve_user(db, user_id=user_id, reviewed_by=current_admin.username)
             # 승인 직후 LSC(OpenLDAP) 동기화 즉시 실행. 실패해도 승인은 유지하고 경고만 반환.
             sync = run_lsc_sync()
+            if sync.skipped:
+                return MessageResponse(message="신청이 승인되었습니다. LSC 동기화는 비활성화되어 있어 실행하지 않았습니다.")
             if sync.ok:
                 return MessageResponse(message="신청이 승인되고 LSC 동기화가 완료되었습니다.")
             return MessageResponse(

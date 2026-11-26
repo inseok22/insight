@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 class LscSyncResult:
     ok: bool
     detail: str
+    # 동기화를 실행하지 않고 건너뛴 경우. 완료로 안내하지 않기 위해 구분한다.
+    skipped: bool = False
 
 
 def run_lsc_sync() -> LscSyncResult:
@@ -29,7 +31,7 @@ def run_lsc_sync() -> LscSyncResult:
 
     if not settings.lsc_sync_enabled:
         logger.info("LSC 동기화 비활성화 상태(LSC_SYNC_ENABLED=false), 건너뜀")
-        return LscSyncResult(ok=True, detail="동기화 비활성화 상태로 건너뜀")
+        return LscSyncResult(ok=True, detail="동기화 비활성화 상태로 건너뜀", skipped=True)
 
     cmd = [
         "ssh",

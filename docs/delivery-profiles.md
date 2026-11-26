@@ -1,5 +1,11 @@
 # HPC / LLM 납품 설정
 
+2026-11-26 Insight 납품: `MONITORING_SCOPE=insight`는 GPU/Server/Job/Power를 활성화하고 제품명은 TSlurm Insight, 첫 화면은 `/ops/server`입니다.
+Network는 `SNMP_URL`이 있을 때만, 가입신청·승인 관리는 `SIGNUP_ENABLED=true`일 때만, 자원예약은 `RESOURCE_RESERVATIONS_ENABLED=true`일 때만 메뉴·직접 경로·API가 함께 열립니다.
+Kubernetes와 터미널은 이 범위에서 제공하지 않습니다. `SIGNUP_ENABLED`는 다른 범위에서는 무시되므로 기존 EICN·KAC 납품의 가입 API는 계속 404입니다.
+관제 화면 주소는 `/grafana/d/...` 같은 같은 출처 상대 경로도 받습니다. HTTPS 8443·사설 CA·Grafana/Prometheus 묶음 설치는
+[delivery/insight/README.md](../delivery/insight/README.md)를 따릅니다.
+
 2026-10-16 한국공항공사: `MONITORING_SCOPE=kac`는 LLM Dashboard/Observability/Time Trace/User Trace와 GPU/Server를 활성화합니다.
 LLM Dashboard/GPU/Server는 단일 Grafana URL을, 복구된 세 화면은 기존 `VLLM_OBSERVABILITY_URL`/`TRACE_URL`/`USER_TRACE_URL`을 사용합니다.
 시연 채팅은 기존 `DEMO_CHAT_ENABLED` 설정으로 별도 제어합니다. 백엔드 포트는 `deploy/.env`의 `BACKEND_PORT`로 지정합니다.

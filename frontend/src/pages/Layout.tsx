@@ -4,6 +4,7 @@ import type {MenuProps} from 'antd';
 import {
     UserOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
     DownOutlined, LogoutOutlined, IdcardOutlined, BellOutlined, CalendarOutlined, RobotOutlined, MessageOutlined,
+    SettingOutlined,
 } from '@ant-design/icons';
 import { monitoringPages } from '../config/monitoring';
 import { useProduct, useFrontendConfig } from '../config/product';
@@ -37,8 +38,8 @@ function getApplicantName(user: PendingUserNotification) {
 
 export default function Admin() {
     const { features, product_name, short_name, home_path } = useProduct();
-    // EICN 납품: 가입자 승인 및 알림 비활성화.
-    const userApprovalEnabled = false;
+    // 가입자 승인 메뉴·알림은 signup 기능이 켜진 납품 구성에서만 동작한다.
+    const userApprovalEnabled = features.includes('signup');
     const frontendConfig = useFrontendConfig();
     const [collapsed, setCollapsed] = useState(false);
     const [openKeys, setOpenKeys] = useState<string[]>(['llm']); // LLM 그룹 기본 펼침
@@ -207,8 +208,7 @@ export default function Admin() {
     const userMenuItems: MenuProps['items'] = [
         {key: 'profile', icon: <IdcardOutlined/>, label: '내 정보', disabled: true},
         ...(features.includes('demo_chat') ? [{key: 'chat', icon: <MessageOutlined/>, label: '챗봇'}] : []),
-        // EICN 납품: 가입자 승인 메뉴 비활성화.
-        // {key: 'settings', icon: <SettingOutlined/>, label: '가입신청 관리'},
+        ...(userApprovalEnabled ? [{key: 'settings', icon: <SettingOutlined/>, label: '가입신청 관리'}] : []),
         ...(features.includes('resource_reservations') ? [{key: 'resource-reservations', icon: <CalendarOutlined/>, label: '자원 예약 현황'}] : []),
         {key: 'logout', icon: <LogoutOutlined/>, label: '로그아웃', danger: true},
     ];
