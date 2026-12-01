@@ -1,8 +1,8 @@
 {
   "platform": "linux/amd64",
   "images": {
-    "web": "tslurm-insight-web:2026-11-26",
-    "backend": "tslurm-insight-backend:2026-11-26",
+    "web": "tslurm-insight-web:2026-12-01",
+    "backend": "tslurm-insight-backend:2026-12-01",
     "mariadb": "mariadb:11.4.5"
   }
 }
