@@ -98,3 +98,38 @@ def reject_user(db: Session, *, user_id: int) -> None:
         raise ValueError("이미 처리된 신청입니다.")
     db.delete(user)
     db.commit()
+
+
+# OpenLDAP 계정에 실려 있는 항목. 이 값이 바뀌면 LSC 동기화가 필요하다.
+LDAP_PROFILE_FIELDS = frozenset({"surname", "given_name", "email"})
+
+
+def _get_approved_user(db: Session, user_id: int) -> User:
+    user = get_user_by_id(db, user_id)
+    if not user:
+        raise LookupError("사용자를 찾을 수 없습니다.")
+    if user.approval_status != ApprovalStatus.APPROVED:
+        raise ValueError("승인된 사용자만 수정할 수 있습니다.")
+    return user
+
+
+def update_user_profile(db: Session, *, user_id: int, changes: dict[str, str | None]) -> set[str]:
+    """신상정보를 고치고 실제로 값이 바뀐 항목 이름을 돌려준다."""
+    user = _get_approved_user(db, user_id)
+    changed = {name for name, value in changes.items() if getattr(user, name) != value}
+    for name in changed:
+        setattr(user, name, changes[name])
+    if changed & {"surname", "given_name"}:
+        user.full_name = f"{user.surname or ''}{user.given_name or ''}"
+    if changed:
+        db.add(user)
+        db.commit()
+    return changed
+
+
+def change_user_password(db: Session, *, user_id: int, password: str) -> User:
+    user = _get_approved_user(db, user_id)
+    user.password_hash = hash_password(password)
+    db.add(user)
+    db.commit()
+    return user

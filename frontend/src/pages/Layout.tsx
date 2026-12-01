@@ -4,7 +4,7 @@ import type {MenuProps} from 'antd';
 import {
     UserOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
     DownOutlined, LogoutOutlined, IdcardOutlined, BellOutlined, CalendarOutlined, RobotOutlined, MessageOutlined,
-    SettingOutlined,
+    SettingOutlined, TeamOutlined,
 } from '@ant-design/icons';
 import { monitoringPages } from '../config/monitoring';
 import { useProduct, useFrontendConfig } from '../config/product';
@@ -182,6 +182,7 @@ export default function Admin() {
         if (parts[1] && parts[1] == "user-trace") items.push({title: 'LLM'}, {title: 'User Trace'}); // 구 UserTrace
         if (parts[1] === 'chat') items.push({title: 'LLM'}, {title: '시연 채팅'});
         if (parts[1] && parts[1] == "settings") items.push({title: '가입신청 관리'});
+        if (parts[1] === 'users') items.push({title: '사용자 관리'});
         if (parts[1] && parts[1] == "resource-reservations") items.push({title: '자원 예약 현황'});
 
 
@@ -208,7 +209,10 @@ export default function Admin() {
     const userMenuItems: MenuProps['items'] = [
         {key: 'profile', icon: <IdcardOutlined/>, label: '내 정보', disabled: true},
         ...(features.includes('demo_chat') ? [{key: 'chat', icon: <MessageOutlined/>, label: '챗봇'}] : []),
-        ...(userApprovalEnabled ? [{key: 'settings', icon: <SettingOutlined/>, label: '가입신청 관리'}] : []),
+        ...(userApprovalEnabled ? [
+            {key: 'settings', icon: <SettingOutlined/>, label: '가입신청 관리'},
+            {key: 'users', icon: <TeamOutlined/>, label: '사용자 관리'},
+        ] : []),
         ...(features.includes('resource_reservations') ? [{key: 'resource-reservations', icon: <CalendarOutlined/>, label: '자원 예약 현황'}] : []),
         {key: 'logout', icon: <LogoutOutlined/>, label: '로그아웃', danger: true},
     ];
@@ -219,6 +223,10 @@ export default function Admin() {
         }
         if (key === 'settings') {
             navigate('/ops/settings');
+            return;
+        }
+        if (key === 'users') {
+            navigate('/ops/users');
             return;
         }
         if (key === 'resource-reservations') {

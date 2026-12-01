@@ -67,6 +67,17 @@ class DeskPasswordSchemeTest(unittest.TestCase):
                     user_service.create_user(db, payload)
                 self.assertTrue(db.added[0].password_hash.startswith(prefix))
 
+    def test_signup_password_needs_at_least_eight_characters(self):
+        from app.schemas.auth import RegisterRequest
+        fields = dict(username="tester01", surname="Kim", given_name="Test")
+        for schema in (UserCreate, RegisterRequest):
+            with self.subTest(schema=schema.__name__):
+                with self.assertRaises(ValidationError):
+                    schema(password="Abc123!", **fields)          # 7자
+                self.assertEqual(schema(password="Abc1234!", **fields).password, "Abc1234!")  # 8자
+                with self.assertRaises(ValidationError):
+                    schema(password="a" * 129, **fields)
+
 
 if __name__ == "__main__":
     unittest.main()

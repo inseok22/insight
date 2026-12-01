@@ -1,20 +1,42 @@
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app.api.validation import fixed_validation_message_route
 from app.db.session import get_user_db
 from app.dependencies.auth import AdminUserDep
 from app.dependencies.features import require_feature
 from app.models.user import ApprovalStatus
 from app.schemas.auth import MessageResponse
-from app.schemas.user import UserAdminRead, UserApprovalPatch, UserCreate, UserRead
+from app.schemas.user import (
+    UserAdminRead, UserApprovalPatch, UserCreate, UserPasswordChange, UserProfilePatch, UserRead,
+)
 from app.services.lsc_sync import run_lsc_sync
-from app.services.user_service import approve_user, create_user, get_user_by_id, list_users, reject_user
+from app.services.user_service import (
+    LDAP_PROFILE_FIELDS, approve_user, change_user_password, create_user, get_user_by_id, list_users,
+    reject_user, update_user_profile,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/users", tags=["users"],
                    dependencies=[Depends(require_feature("signup", hidden=True))])
+# 비밀번호가 실린 요청은 검증 오류에 입력값이 되돌아가지 않도록 고정 문구로 응답한다.
+password_router = APIRouter(route_class=fixed_validation_message_route(
+    "입력값을 확인해 주세요. 비밀번호는 8~128자이며 재확인과 같아야 합니다."))
 UserDbDep = Annotated[Session, Depends(get_user_db)]
+
+
+def _with_sync_result(done: str) -> MessageResponse:
+    """Desk 로그인은 OpenLDAP 을 보므로 DB 변경 뒤 LSC 동기화를 실행한다. 실패해도 DB 변경은 유지한다."""
+    sync = run_lsc_sync()
+    if sync.skipped:
+        return MessageResponse(message=f"{done} LSC 동기화는 비활성화되어 있어 실행하지 않았습니다.")
+    if sync.ok:
+        return MessageResponse(message=f"{done} LSC 동기화가 완료되었습니다.")
+    return MessageResponse(message=f"{done} 다만 LSC 동기화에 실패했습니다. 수동 확인이 필요합니다. (사유: {sync.detail})")
 
 
 @router.get("", response_model=list[UserAdminRead])
@@ -67,3 +89,34 @@ def create_new_user(payload: UserCreate, _: AdminUserDep, db: UserDbDep) -> User
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return user
+
+
+@router.patch("/{user_id}", response_model=MessageResponse)
+def patch_user_profile(user_id: int, payload: UserProfilePatch, current_admin: AdminUserDep, db: UserDbDep) -> MessageResponse:
+    try:
+        changed = update_user_profile(db, user_id=user_id, changes=payload.model_dump(exclude_unset=True))
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if not changed:
+        return MessageResponse(message="변경된 내용이 없습니다.")
+    logger.info("Desk 사용자 정보 변경: user_id=%s 항목=%s 처리자=%s", user_id, sorted(changed), current_admin.username)
+    if changed & LDAP_PROFILE_FIELDS:
+        return _with_sync_result("사용자 정보가 변경되었습니다.")
+    return MessageResponse(message="사용자 정보가 변경되었습니다.")
+
+
+@password_router.put("/{user_id}/password", response_model=MessageResponse)
+def put_user_password(user_id: int, payload: UserPasswordChange, current_admin: AdminUserDep, db: UserDbDep) -> MessageResponse:
+    try:
+        change_user_password(db, user_id=user_id, password=payload.password.get_secret_value())
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    logger.info("Desk 사용자 비밀번호 변경: user_id=%s 처리자=%s", user_id, current_admin.username)
+    return _with_sync_result("비밀번호가 변경되었습니다.")
+
+
+router.include_router(password_router)

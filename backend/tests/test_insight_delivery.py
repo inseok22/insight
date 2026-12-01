@@ -18,6 +18,7 @@ from app.dependencies.auth import get_current_active_admin, get_current_admin_us
 
 SIGNUP_ROUTES = (("get", "/api/v1/users"), ("get", "/api/v1/users/1"),
                  ("patch", "/api/v1/users/1/approval"), ("post", "/api/v1/users"),
+                 ("patch", "/api/v1/users/1"), ("put", "/api/v1/users/1/password"),
                  ("post", "/api/v1/auth/register"))
 RESERVATION_ROUTES = (("get", "/api/admin/resource/reservations"),
                       ("get", "/api/admin/resource/reservation-requests"),
@@ -97,7 +98,7 @@ class InsightDeliveryTest(unittest.TestCase):
         self.assertIn("signup", client.get("/api/v1/config/product").json()["features"])
         # 공개 신청은 가드를 통과해 본문 검증까지 도달하고, 승인 관리는 관리자 인증을 계속 요구한다.
         self.assertEqual(client.post("/api/v1/auth/register").status_code, 422)
-        for method, path in SIGNUP_ROUTES[:4]:
+        for method, path in SIGNUP_ROUTES[:-1]:
             with self.subTest(path=path, method=method):
                 self.assertEqual(getattr(client, method)(path).status_code, 401)
 

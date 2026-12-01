@@ -8,6 +8,7 @@ import Terminal from './pages/sub_pages/Terminal';
 import Settings from './pages/sub_pages/Settings';
 import ResourceReservationPage from './pages/sub_pages/settings/ResourceReservationPage';
 import AdminUserCreatePage from './pages/sub_pages/settings/AdminUserCreatePage';
+import UserManagementPage from './pages/sub_pages/settings/UserManagementPage';
 import Register from './pages/Register';
 import NotFoundInDashboard from './pages/error/NotFoundInDashboard';
 import { monitoringPages } from './config/monitoring';
@@ -42,6 +43,7 @@ export default function App() {
                         <Route path=":target" element={<FeatureRoute feature="terminal"><Terminal /></FeatureRoute>} />
                     </Route>
                     <Route path="settings" element={<SignupOnly><Settings /></SignupOnly>} />
+                    <Route path="users" element={<SignupOnly><UserManagementPage /></SignupOnly>} />
                     <Route path="resource-reservations" element={<FeatureRoute feature="resource_reservations"><ResourceReservationPage /></FeatureRoute>} />
                     <Route path="*" element={<NotFoundInDashboard />} />
                 </Route>

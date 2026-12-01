@@ -39,12 +39,6 @@ export default function Register() {
     const redirectUrl = safeRedirectUrl(searchParams.get('redirect'), window.location.origin);
 
     const onFinish = async (values: RegisterFields) => {
-        // 비밀번호 일치 확인
-        if (values.password !== values.confirmPassword) {
-            messageApi.error('비밀번호가 일치하지 않습니다.');
-            return;
-        }
-
         // 생년월일 조합: "1990-01-15" 형식으로 만들기
         const birth_date = `${values.birth_year}-${values.birth_month}-${values.birth_day.padStart(2, '0')}`;
 
@@ -128,7 +122,8 @@ export default function Register() {
                         name="password"
                         rules={[
                             { required: true, message: '비밀번호를 입력해 주세요.' },
-                            { min: 4, message: '4자 이상 입력해 주세요.' },
+                            { min: 8, message: '8자 이상 입력해 주세요.' },
+                            { max: 128, message: '128자 이내로 입력해 주세요.' },
                         ]}
                     >
                         <Input.Password size="large" prefix={<LockOutlined />} placeholder="비밀번호" />
@@ -138,7 +133,18 @@ export default function Register() {
                     <Form.Item
                         label="비밀번호 재확인"
                         name="confirmPassword"
-                        rules={[{ required: true, message: '비밀번호를 다시 입력해 주세요.' }]}
+                        dependencies={['password']}
+                        rules={[
+                            { required: true, message: '비밀번호를 다시 입력해 주세요.' },
+                            ({ getFieldValue }) => ({
+                                // 비밀번호를 고치면 dependencies 때문에 이 검사가 다시 돈다.
+                                validator: (_, value) => (
+                                    !value || value === getFieldValue('password')
+                                        ? Promise.resolve()
+                                        : Promise.reject(new Error('비밀번호가 일치하지 않습니다.'))
+                                ),
+                            }),
+                        ]}
                     >
                         <Input.Password size="large" prefix={<LockOutlined />} placeholder="비밀번호 재확인" />
                     </Form.Item>

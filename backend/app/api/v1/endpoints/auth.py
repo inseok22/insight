@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
+from app.api.validation import fixed_validation_message_route
 from app.db.session import get_admin_db, get_user_db
 from app.dependencies.auth import ActiveAdminDep
 from app.dependencies.features import require_feature
@@ -15,6 +16,9 @@ from app.services.user_service import create_user
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 AdminDbDep = Annotated[Session, Depends(get_admin_db)]
+# 가입신청 본문에는 비밀번호가 있어 검증 오류에 입력값이 되돌아가지 않도록 고정 문구로 응답한다.
+register_router = APIRouter(route_class=fixed_validation_message_route(
+    "입력값을 확인해 주세요. 아이디는 소문자로 시작하는 3~32자(소문자·숫자·-·_), 비밀번호는 8~128자입니다."))
 UserDbDep = Annotated[Session, Depends(get_user_db)]
 
 
@@ -39,7 +43,7 @@ def issue_token(form_data: Annotated[OAuth2PasswordRequestForm, Depends()], db: 
 
 
 # 공개 가입신청 API: signup 기능이 꺼진 납품 구성에서는 404로 응답한다.
-@router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED,
+@register_router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED,
              dependencies=[Depends(require_feature("signup", hidden=True))])
 def register(payload: RegisterRequest, db: UserDbDep) -> UserRead:
     user_data = UserCreate(
@@ -62,3 +66,6 @@ def register(payload: RegisterRequest, db: UserDbDep) -> UserRead:
 @router.get("/me", response_model=AuthenticatedUserResponse)
 def read_me(current_admin: ActiveAdminDep) -> AuthenticatedUserResponse:
     return AuthenticatedUserResponse(user=current_admin)
+
+
+router.include_router(register_router)

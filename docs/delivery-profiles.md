@@ -3,6 +3,7 @@
 2026-11-26 Insight 납품: `MONITORING_SCOPE=insight`는 GPU/Server/Job/Power를 활성화하고 제품명은 TSlurm Insight, 첫 화면은 `/ops/server`입니다.
 Network는 `SNMP_URL`이 있을 때만, 가입신청·승인 관리는 `SIGNUP_ENABLED=true`일 때만, 자원예약은 `RESOURCE_RESERVATIONS_ENABLED=true`일 때만 메뉴·직접 경로·API가 함께 열립니다.
 가입 비밀번호 저장 방식은 `DESK_PASSWORD_SCHEME`(기본 `ssha`, 선택 `argon2`)로 고르며 DB 스키마는 그대로입니다.
+2026-12-01 Desk 사용자 관리: `signup` 기능 아래에 `/ops/users` 화면과 `PATCH /api/v1/users/{id}`(성·이름·이메일·생년월일·소속), `PUT /api/v1/users/{id}/password`를 추가했습니다. 승인된 사용자만 대상이며 아이디·UID·그룹은 바꿀 수 없습니다. 가입과 변경 비밀번호는 8~128자이고, 비밀번호가 실린 요청의 검증 오류는 입력값 없이 고정 문구로 응답합니다. LDAP에 실리는 값이 바뀌면 승인 때와 같은 LSC 명령을 실행하며, 기존 계정 갱신 여부는 현장 lsc.xml 설정에 달려 있습니다.
 LSC 연동은 기본으로 닫혀 있고, `configure --lsc-db`로 가입 DB 포트와 읽기 전용 계정을 열고 `runtime/secrets/`의 SSH 키로 승인 시 동기화를 실행합니다.
 Kubernetes와 터미널은 이 범위에서 제공하지 않습니다. `SIGNUP_ENABLED`는 다른 범위에서는 무시되므로 기존 EICN·KAC 납품의 가입 API는 계속 404입니다.
 관제 화면 주소는 `/grafana/d/...` 같은 같은 출처 상대 경로도 받습니다. HTTPS 8443·사설 CA 설치는
