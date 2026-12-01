@@ -121,6 +121,22 @@ def reservation_rejected_mail(*, title: str, username: str, reason: str | None) 
     )
 
 
+def reservation_cancelled_mail(*, title: str, username: str, reservation_name: str | None, start_at: str | None,
+                               end_at: str | None, reason: str | None, terminated_jobs: int | None) -> tuple[str, str]:
+    return _subject("자원 예약이 취소되었습니다"), _lines(
+        f"{username} 님의 자원 예약이 관리자에 의해 취소되어 자원이 회수되었습니다.",
+        "",
+        f"신청 제목: {title}",
+        f"예약 이름: {reservation_name}" if reservation_name else None,
+        f"시작: {start_at}" if start_at else None,
+        f"종료: {end_at}" if end_at else None,
+        f"취소 사유: {reason}" if reason else None,
+        f"이 예약으로 제출된 작업 {terminated_jobs}개가 함께 종료되었습니다." if terminated_jobs else None,
+        "",
+        "이 예약 이름으로는 더 이상 작업을 제출할 수 없습니다. 필요하면 다시 신청해 주세요.",
+    )
+
+
 def signup_approved_mail(*, username: str, full_name: str | None) -> tuple[str, str]:
     login_url = get_settings().desk_login_url.strip()
     return _subject("가입 신청이 승인되었습니다"), _lines(

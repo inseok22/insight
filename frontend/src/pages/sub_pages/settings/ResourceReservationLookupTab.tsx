@@ -25,6 +25,7 @@ import {
   type ResourceReservationListResponse,
 } from '../../../api/resourceReservationApi';
 import { formatKstDateTime } from '../../../utils/time';
+import ReservationCancelModal, { type ReservationCancelTarget } from './ReservationCancelModal';
 import './ResourceReservationPage.css';
 
 type StatusFilter = ReservationStatus | 'ALL';
@@ -103,6 +104,13 @@ export default function ResourceReservationLookupTab() {
   const [searchText, setSearchText] = useState('');
   const [selectedReservation, setSelectedReservation] = useState<ResourceReservation | null>(null);
   const [lastFetchedAt, setLastFetchedAt] = useState<Date | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<ReservationCancelTarget | null>(null);
+
+  const cancelTargetOf = (record: ResourceReservation): ReservationCancelTarget | null => (
+    record.insightRequestId
+      ? { requestId: record.insightRequestId, reservationName: record.reservationName, title: record.title, requesterUsername: record.requesterUsername }
+      : null
+  );
 
   const loadReservations = useCallback(async () => {
     try {
@@ -241,20 +249,34 @@ export default function ResourceReservationLookupTab() {
       render: (value: string | null) => valueOrDash(value),
     },
     {
-      title: '상세',
+      title: '관리',
       key: 'detail',
-      width: 90,
+      width: 170,
       fixed: 'right',
       render: (_, record) => (
-        <Button
-          size="small"
-          onClick={(event) => {
-            event.stopPropagation();
-            setSelectedReservation(record);
-          }}
-        >
-          보기
-        </Button>
+        <Space size={6}>
+          <Button
+            size="small"
+            onClick={(event) => {
+              event.stopPropagation();
+              setSelectedReservation(record);
+            }}
+          >
+            보기
+          </Button>
+          {record.insightRequestId ? (
+            <Button
+              danger
+              size="small"
+              onClick={(event) => {
+                event.stopPropagation();
+                setCancelTarget(cancelTargetOf(record));
+              }}
+            >
+              예약 삭제
+            </Button>
+          ) : null}
+        </Space>
       ),
     },
   ];
@@ -374,7 +396,7 @@ export default function ResourceReservationLookupTab() {
           columns={columns}
           dataSource={filteredItems}
           pagination={{ pageSize: 10, showSizeChanger: false }}
-          scroll={{ x: 1580 }}
+          scroll={{ x: 1660 }}
           locale={{ emptyText: <Empty description="조건에 맞는 예약이 없습니다." /> }}
           onRow={(record) => ({
             onClick: () => setSelectedReservation(record),
@@ -388,6 +410,9 @@ export default function ResourceReservationLookupTab() {
         open={selectedReservation !== null}
         onClose={() => setSelectedReservation(null)}
         width={720}
+        extra={selectedReservation?.insightRequestId ? (
+          <Button danger onClick={() => setCancelTarget(cancelTargetOf(selectedReservation))}>예약 삭제</Button>
+        ) : null}
       >
         {selectedReservation ? (
           <Descriptions bordered size="small" column={1} className="resource-reservation-detail-list">
@@ -414,6 +439,18 @@ export default function ResourceReservationLookupTab() {
           </Descriptions>
         ) : null}
       </Drawer>
+
+      {cancelTarget ? (
+        <ReservationCancelModal
+          key={cancelTarget.requestId}
+          target={cancelTarget}
+          onClose={() => setCancelTarget(null)}
+          onDone={() => {
+            setSelectedReservation(null);
+            void loadReservations();
+          }}
+        />
+      ) : null}
     </div>
   );
 }

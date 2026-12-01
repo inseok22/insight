@@ -29,8 +29,10 @@ class ExternalReservationStatusResponse(BaseModel):
     durationMinutes: int | None
     slurmReservationName: str | None
     rejectionReason: str | None
+    cancellationReason: str | None
     approvedAt: str | None
     rejectedAt: str | None
+    cancelledAt: str | None
     createdAt: str
     updatedAt: str
 
@@ -76,6 +78,10 @@ class ResourceReservationRequestResponse(BaseModel):
     approvedAt: str | None
     rejectedBy: str | None
     rejectedAt: str | None
+    cancellationReason: str | None
+    cancelledBy: str | None
+    cancelledAt: str | None
+    cancelledJobCount: int | None
     slurmError: str | None
     notificationStatus: str | None
     notificationError: str | None
@@ -97,6 +103,12 @@ class ResourceReservationRejectRequest(BaseModel):
     rejectionReason: str
 
 
+class ResourceReservationCancelRequest(BaseModel):
+    cancellationReason: str
+    # 예약 안에 끝나지 않은 작업이 있을 때, 그 작업을 강제 종료해도 된다는 관리자의 확인.
+    terminateJobs: bool = False
+
+
 class ResourceReservationRetryRequest(BaseModel):
     adminMemo: str | None = None
 
@@ -108,6 +120,8 @@ class ResourceReservationActionResponse(BaseModel):
     message: str
     slurmReservationName: str | None = None
     slurmError: str | None = None
+    # 취소를 막고 있는(확인이 필요한) 작업 수, 또는 취소하면서 종료한 작업 수.
+    activeJobCount: int | None = None
 
 
 class SlurmReservationItem(BaseModel):
@@ -133,6 +147,8 @@ class SlurmReservationItem(BaseModel):
     comment: str | None
     slurmExists: bool
     insightRequestExists: bool
+    # 화면에서 취소할 수 있는(Insight 가 만들어 아직 유효한) 예약일 때만 채운다.
+    insightRequestId: str | None = None
     lastSyncedAt: str | None
 
 

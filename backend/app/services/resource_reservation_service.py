@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import re
+import time
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -19,9 +20,16 @@ from app.schemas.resource_reservation import (
     SlurmReservationListResponse,
 )
 from app.services.mail_service import (
-    MailResult, mail_result_sentence, reservation_approved_mail, reservation_rejected_mail, send_mail,
+    MailResult, mail_result_sentence, reservation_approved_mail, reservation_cancelled_mail,
+    reservation_rejected_mail, send_mail,
 )
-from app.services.slurm_service import create_or_update_slurm_reservation, list_slurm_reservations
+from app.services.slurm_service import (
+    cancel_slurm_job,
+    create_or_update_slurm_reservation,
+    delete_slurm_reservation,
+    list_active_slurm_jobs_in_reservation,
+    list_slurm_reservations,
+)
 from app.utils.timezone import (
     KST,
     epoch_seconds_from_kst_business_datetime,
@@ -37,6 +45,12 @@ STATUS_APPLYING_TO_SLURM = "APPLYING_TO_SLURM"
 STATUS_SLURM_RESERVED = "SLURM_RESERVED"
 STATUS_SLURM_APPLY_FAILED = "SLURM_APPLY_FAILED"
 STATUS_REJECTED = "REJECTED"
+STATUS_CANCELLED = "CANCELLED"
+DESK_TICKET_PREFIX = "OOD-"
+DESK_RESERVATION_PREFIX = "DESK-"
+# 작업을 종료한 직후에는 예약이 잠시 사용 중으로 남는다. 그동안 삭제를 다시 시도하는 횟수와 간격(초).
+RESERVATION_DELETE_ATTEMPTS = 5
+RESERVATION_DELETE_WAIT_SECONDS = 2.0
 VALIDATION_OK = "OK"
 NOTIFICATION_SENT = "SENT"
 NOTIFICATION_FAILED = "FAILED"
@@ -129,8 +143,10 @@ def _to_external_status(request: ResourceReservationRequest) -> ExternalReservat
         # 예약 이름은 승인 시점에 정해지지만, Slurm 에 실제로 생긴 뒤에만 알려 준다.
         slurmReservationName=request.slurm_reservation_name if reserved else None,
         rejectionReason=request.rejection_reason if request.status == STATUS_REJECTED else None,
+        cancellationReason=request.cancellation_reason if request.status == STATUS_CANCELLED else None,
         approvedAt=to_kst_iso_system(request.approved_at),
         rejectedAt=to_kst_iso_system(request.rejected_at),
+        cancelledAt=to_kst_iso_system(request.cancelled_at),
         createdAt=to_kst_iso_system(request.created_at) or "",
         updatedAt=to_kst_iso_system(request.updated_at) or "",
     )
@@ -232,6 +248,7 @@ def _build_slurm_reservation_item(
         comment=_blank_to_none(_raw_text(raw.get("comment"))),
         slurmExists=True,
         insightRequestExists=db_req is not None,
+        insightRequestId=str(db_req.id) if db_req and db_req.status == STATUS_SLURM_RESERVED else None,
         lastSyncedAt=now.isoformat(timespec="seconds"),
     )
 
@@ -409,10 +426,95 @@ def reject_resource_reservation_request(
     )
 
 
+def cancel_resource_reservation_request(
+    db: Session,
+    *,
+    request_id: int,
+    admin_username: str,
+    cancellation_reason: str,
+    terminate_jobs: bool = False,
+) -> ResourceReservationActionResponse:
+    """Slurm 예약을 지워 자원을 회수한다. 진행 중이면 그 예약의 작업을 먼저 종료해야 지울 수 있다.
+
+    Slurm 쪽 단계가 하나라도 실패하면 요청 상태는 그대로 두므로, 같은 요청을 다시 보내 이어서 처리할 수 있다.
+    """
+    request = _get_request_or_raise(db, request_id)
+    if request.status != STATUS_SLURM_RESERVED or not request.slurm_reservation_name:
+        raise ValueError("예약이 생성된 요청만 취소할 수 있습니다.")
+    reason = _blank_to_none(cancellation_reason)
+    if not reason:
+        raise ValueError("취소 사유를 입력해 주세요.")
+    end_at = request.end_at.replace(tzinfo=KST) if request.end_at and request.end_at.tzinfo is None else request.end_at
+    if end_at is not None and end_at <= now_kst():
+        raise ValueError("이미 종료된 예약은 취소할 수 없습니다.")
+
+    name = request.slurm_reservation_name
+
+    def failed(message: str, error: str | None, job_count: int | None = None) -> ResourceReservationActionResponse:
+        request.slurm_error = error
+        db.commit()
+        db.refresh(request)
+        return ResourceReservationActionResponse(
+            success=False, status=request.status, requestId=str(request.id), slurmReservationName=name,
+            message=message, slurmError=error, activeJobCount=job_count)
+
+    jobs = list_active_slurm_jobs_in_reservation(name)
+    if not jobs.success:
+        return failed("예약에 걸린 작업을 조회하지 못해 취소하지 않았습니다.", jobs.error)
+    if jobs.job_ids and not terminate_jobs:
+        # 사용자 작업을 끊는 일이라 관리자가 작업 수를 보고 한 번 더 확인해야 진행한다. 오류는 아니다.
+        return ResourceReservationActionResponse(
+            success=False, status=request.status, requestId=str(request.id), slurmReservationName=name,
+            message=f"이 예약으로 제출된 작업 {len(jobs.job_ids)}개가 아직 끝나지 않았습니다. "
+                    "취소하면 이 작업들이 강제 종료됩니다.",
+            activeJobCount=len(jobs.job_ids))
+    for job_id in jobs.job_ids:
+        cancelled = cancel_slurm_job(job_id)
+        if not cancelled.success:
+            return failed(f"작업 {job_id} 을(를) 종료하지 못해 예약을 취소하지 않았습니다.", cancelled.error,
+                          len(jobs.job_ids))
+
+    attempts = RESERVATION_DELETE_ATTEMPTS if jobs.job_ids else 1
+    for attempt in range(attempts):
+        deleted = delete_slurm_reservation(name)
+        if deleted.success or not _slurm_has_reservation(name):
+            break
+        if attempt + 1 < attempts:
+            time.sleep(RESERVATION_DELETE_WAIT_SECONDS)
+    else:
+        return failed("Slurm 예약을 삭제하지 못했습니다. 작업이 종료되는 중이면 잠시 후 다시 시도해 주세요.",
+                      deleted.error, len(jobs.job_ids) or None)
+
+    now = datetime.now(timezone.utc)
+    request.status = STATUS_CANCELLED
+    request.cancelled_by = admin_username
+    request.cancelled_at = now
+    request.cancellation_reason = reason
+    request.cancelled_job_count = len(jobs.job_ids)
+    request.slurm_error = None
+    request.updated_at = now
+    db.commit()
+    db.refresh(request)
+    mail = _notify_requester(db, request)
+    ended = f" 작업 {len(jobs.job_ids)}개를 종료했습니다." if jobs.job_ids else ""
+    return ResourceReservationActionResponse(
+        success=True, status=request.status, requestId=str(request.id), slurmReservationName=name,
+        message=f"예약을 취소하고 자원을 회수했습니다.{ended} {mail_result_sentence(mail)}",
+        activeJobCount=len(jobs.job_ids))
+
+
+def _slurm_has_reservation(name: str) -> bool:
+    """삭제가 실패했을 때 예약이 실제로 남아 있는지 본다. 확인하지 못하면 남아 있다고 본다."""
+    listed = list_slurm_reservations()
+    if not listed.success:
+        return True
+    return any(isinstance(item, dict) and item.get("name") == name for item in listed.reservations)
+
+
 def resend_reservation_notification(db: Session, *, request_id: int) -> ResourceReservationActionResponse:
     request = _get_request_or_raise(db, request_id)
-    if request.status not in {STATUS_SLURM_RESERVED, STATUS_REJECTED}:
-        raise ValueError("승인되어 예약이 생성됐거나 거절된 요청만 결과 메일을 보낼 수 있습니다.")
+    if request.status not in {STATUS_SLURM_RESERVED, STATUS_REJECTED, STATUS_CANCELLED}:
+        raise ValueError("예약이 생성됐거나 거절·취소된 요청만 결과 메일을 보낼 수 있습니다.")
     mail = _notify_requester(db, request)
     return ResourceReservationActionResponse(
         success=mail.ok and not mail.skipped,
@@ -428,6 +530,11 @@ def _notify_requester(db: Session, request: ResourceReservationRequest) -> MailR
     fields = {"title": request.title or "", "username": request.requester_username or ""}
     if request.status == STATUS_REJECTED:
         subject, body = reservation_rejected_mail(**fields, reason=request.rejection_reason)
+    elif request.status == STATUS_CANCELLED:
+        subject, body = reservation_cancelled_mail(
+            **fields, reservation_name=request.slurm_reservation_name, start_at=_mail_time(request.start_at),
+            end_at=_mail_time(request.end_at), reason=request.cancellation_reason,
+            terminated_jobs=request.cancelled_job_count)
     else:
         subject, body = reservation_approved_mail(
             **fields, reservation_name=request.slurm_reservation_name, partition=request.slurm_partition,
@@ -484,7 +591,9 @@ def build_slurm_reservation_payload(request: ResourceReservationRequest) -> dict
     # reservation name은 externalTicketId를 우선 사용한다(slurmrestd 목표 포맷). 재시도 시에는
     # 처음 정한 이름(slurm_reservation_name)을 그대로 재사용한다.
     reservation_name = _safe_slurm_reservation_name(
-        request.slurm_reservation_name or request.external_ticket_id or f"insight-rsv-{request.id}"
+        request.slurm_reservation_name
+        or _reservation_name_from_ticket(request.external_ticket_id)
+        or f"insight-rsv-{request.id}"
     )
     payload: dict[str, object] = {
         "name": reservation_name,
@@ -517,6 +626,16 @@ def build_slurm_reservation_payload(request: ResourceReservationRequest) -> dict
         payload["node_count"] = {"set": True, "infinite": False, "number": 1}
 
     return payload
+
+
+def _reservation_name_from_ticket(ticket_id: str | None) -> str | None:
+    """Desk 가 보내는 티켓 번호는 "OOD-" 로 시작한다. 예약 이름에는 제품 이름인 "DESK-" 를 쓴다.
+
+    티켓 번호 자체는 받은 그대로 저장하므로 Desk 쪽 번호와 계속 대조할 수 있다.
+    """
+    if ticket_id and ticket_id.startswith(DESK_TICKET_PREFIX):
+        return DESK_RESERVATION_PREFIX + ticket_id[len(DESK_TICKET_PREFIX):]
+    return ticket_id
 
 
 def _find_existing_request(db: Session, payload: object) -> ResourceReservationRequest | None:
@@ -710,6 +829,10 @@ def _to_list_item(request: ResourceReservationRequest) -> ResourceReservationReq
         approvedAt=to_kst_iso_system(request.approved_at),
         rejectedBy=request.rejected_by,
         rejectedAt=to_kst_iso_system(request.rejected_at),
+        cancellationReason=request.cancellation_reason,
+        cancelledBy=request.cancelled_by,
+        cancelledAt=to_kst_iso_system(request.cancelled_at),
+        cancelledJobCount=request.cancelled_job_count,
         slurmError=request.slurm_error,
         notificationStatus=request.notification_status,
         notificationError=request.notification_error,
@@ -775,6 +898,15 @@ def _build_audit_logs(request: ResourceReservationRequest) -> list[ReservationAu
                 actor=request.rejected_by or "admin",
                 message=request.rejection_reason or "관리자가 예약 요청을 거절했습니다.",
                 createdAt=to_kst_iso_system(request.rejected_at) or "",
+            )
+        )
+    if request.cancelled_at:
+        logs.append(
+            ReservationAuditLogResponse(
+                action="CANCELLED",
+                actor=request.cancelled_by or "admin",
+                message=request.cancellation_reason or "관리자가 예약을 취소했습니다.",
+                createdAt=to_kst_iso_system(request.cancelled_at) or "",
             )
         )
     return logs

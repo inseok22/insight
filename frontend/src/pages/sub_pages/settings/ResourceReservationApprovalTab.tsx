@@ -30,6 +30,7 @@ import {
   type ValidationStatus,
 } from '../../../api/resourceReservationRequestApi';
 import { formatKstDateTime } from '../../../utils/time';
+import ReservationCancelModal, { type ReservationCancelTarget } from './ReservationCancelModal';
 import './ResourceReservationPage.css';
 
 type RequestStatusFilter = ReservationRequestStatus | 'OPEN' | 'ALL';
@@ -50,6 +51,7 @@ const statusLabels: Record<ReservationRequestStatus, string> = {
   SLURM_RESERVED: '예약 완료',
   SLURM_APPLY_FAILED: 'Slurm 반영 실패',
   REJECTED: '거절',
+  CANCELLED: '예약 취소',
 };
 
 const statusColors: Record<ReservationRequestStatus, string> = {
@@ -59,6 +61,7 @@ const statusColors: Record<ReservationRequestStatus, string> = {
   SLURM_RESERVED: 'green',
   SLURM_APPLY_FAILED: 'red',
   REJECTED: 'default',
+  CANCELLED: 'volcano',
 };
 
 const validationLabels: Record<ValidationStatus, string> = {
@@ -92,6 +95,12 @@ function renderValidationTag(status: ValidationStatus) {
   return <Tag color={validationColors[status]}>{validationLabels[status]}</Tag>;
 }
 
+// 예약이 만들어졌고 아직 종료 시각이 지나지 않은 요청만 삭제(자원 회수)할 수 있다.
+function canCancel(record: ResourceReservationRequest) {
+  if (record.status !== 'SLURM_RESERVED' || !record.slurmReservationName) return false;
+  return !record.endAt || new Date(record.endAt).getTime() > Date.now();
+}
+
 function formatRequestedResource(record: ResourceReservationRequest) {
   if (record.partitionType === 'GPU' && record.requestedGpuNodes !== null) {
     return `GPU Node ${record.requestedGpuNodes}`;
@@ -118,6 +127,7 @@ export default function ResourceReservationApprovalTab() {
   const [searchText, setSearchText] = useState('');
   const [lastFetchedAt, setLastFetchedAt] = useState<Date | null>(null);
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<ReservationCancelTarget | null>(null);
 
   const selectedRequest = useMemo(
     () => rows.find((row) => row.id === selectedRequestId) ?? null,
@@ -150,6 +160,7 @@ export default function ResourceReservationApprovalTab() {
     slurmFailed: rows.filter((item) => item.status === 'SLURM_APPLY_FAILED').length,
     reserved: rows.filter((item) => item.status === 'SLURM_RESERVED').length,
     rejected: rows.filter((item) => item.status === 'REJECTED').length,
+    cancelled: rows.filter((item) => item.status === 'CANCELLED').length,
   }), [rows]);
 
   const filteredRows = useMemo(() => {
@@ -395,6 +406,24 @@ export default function ResourceReservationApprovalTab() {
               재시도
             </Button>
           ) : null}
+          {canCancel(record) ? (
+            <Button
+              danger
+              size="small"
+              disabled={actionLoadingKey !== null}
+              onClick={(event) => {
+                event.stopPropagation();
+                setCancelTarget({
+                  requestId: record.id,
+                  reservationName: record.slurmReservationName ?? '',
+                  title: record.title,
+                  requesterUsername: record.requesterUsername,
+                });
+              }}
+            >
+              예약 삭제
+            </Button>
+          ) : null}
         </Space>
       ),
     },
@@ -456,8 +485,8 @@ export default function ResourceReservationApprovalTab() {
         </Col>
         <Col xs={12} sm={8} lg={4}>
           <Card className="resource-reservation-summary-card">
-            <Typography.Text type="secondary">거절</Typography.Text>
-            <span className="resource-reservation-summary-value">{summary.rejected}</span>
+            <Typography.Text type="secondary">거절 / 취소</Typography.Text>
+            <span className="resource-reservation-summary-value">{summary.rejected} / {summary.cancelled}</span>
           </Card>
         </Col>
       </Row>
@@ -477,6 +506,7 @@ export default function ResourceReservationApprovalTab() {
               { value: 'SLURM_RESERVED', label: '예약 완료' },
               { value: 'SLURM_APPLY_FAILED', label: 'Slurm 반영 실패' },
               { value: 'REJECTED', label: '거절' },
+              { value: 'CANCELLED', label: '예약 취소' },
             ]}
           />
           <Select<PartitionFilter>
@@ -573,12 +603,18 @@ export default function ResourceReservationApprovalTab() {
               </Descriptions.Item>
             </Descriptions>
 
-            <Descriptions title="승인/거절 정보" bordered size="small" column={1}>
+            <Descriptions title="승인/거절/취소 정보" bordered size="small" column={1}>
               <Descriptions.Item label="승인자">{valueOrDash(selectedRequest.approvedBy)}</Descriptions.Item>
               <Descriptions.Item label="승인 시간">{formatKstDateTime(selectedRequest.approvedAt)}</Descriptions.Item>
               <Descriptions.Item label="거절자">{valueOrDash(selectedRequest.rejectedBy)}</Descriptions.Item>
               <Descriptions.Item label="거절 시간">{formatKstDateTime(selectedRequest.rejectedAt)}</Descriptions.Item>
               <Descriptions.Item label="거절 사유">{valueOrDash(selectedRequest.rejectionReason)}</Descriptions.Item>
+              <Descriptions.Item label="취소자">{valueOrDash(selectedRequest.cancelledBy)}</Descriptions.Item>
+              <Descriptions.Item label="취소 시간">{formatKstDateTime(selectedRequest.cancelledAt)}</Descriptions.Item>
+              <Descriptions.Item label="취소 사유">{valueOrDash(selectedRequest.cancellationReason)}</Descriptions.Item>
+              <Descriptions.Item label="함께 종료한 작업">
+                {selectedRequest.cancelledAt ? `${selectedRequest.cancelledJobCount ?? 0}개` : '-'}
+              </Descriptions.Item>
               <Descriptions.Item label="관리자 메모">{valueOrDash(selectedRequest.adminMemo)}</Descriptions.Item>
               <Descriptions.Item label="결과 메일">
                 <Space wrap>
@@ -590,7 +626,7 @@ export default function ResourceReservationApprovalTab() {
                   {selectedRequest.notificationError ? (
                     <Typography.Text type="secondary">{selectedRequest.notificationError}</Typography.Text>
                   ) : null}
-                  {['SLURM_RESERVED', 'REJECTED'].includes(selectedRequest.status) ? (
+                  {['SLURM_RESERVED', 'REJECTED', 'CANCELLED'].includes(selectedRequest.status) ? (
                     <Button
                       size="small"
                       disabled={actionLoadingKey !== null}
@@ -633,6 +669,15 @@ export default function ResourceReservationApprovalTab() {
           </Space>
         ) : null}
       </Drawer>
+
+      {cancelTarget ? (
+        <ReservationCancelModal
+          key={cancelTarget.requestId}
+          target={cancelTarget}
+          onClose={() => setCancelTarget(null)}
+          onDone={() => { void loadRequests(); }}
+        />
+      ) : null}
     </div>
   );
 }

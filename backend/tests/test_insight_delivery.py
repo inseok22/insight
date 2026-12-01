@@ -189,6 +189,13 @@ class InsightDeliveryTest(unittest.TestCase):
             result = service.retry_slurm_reservation_request(MagicMock(), request_id=7)
         self.assertTrue(result.success)
         self.assertEqual((sent[0]["name"], sent[0]["users"]), ("T-1", ["user2"]))
+        # Desk tickets arrive as "OOD-..."; the reservation is named "DESK-..." while the ticket id is kept as sent.
+        for ticket, stored, expected in (("OOD-2026-4E2081", None, "DESK-2026-4E2081"), ("AX-OOD-1", None, "AX-OOD-1"),
+                                         ("OOD-2026-4E2081", "OOD-2026-4E2081", "OOD-2026-4E2081")):
+            with self.subTest(ticket=ticket, stored=stored):
+                request.external_ticket_id, request.slurm_reservation_name = ticket, stored
+                self.assertEqual(service.build_slurm_reservation_payload(request)["name"], expected)
+                self.assertEqual(request.external_ticket_id, ticket)
         for bad in ("", "a b", "p;rm", "../x", "*"):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValidationError):
