@@ -2,19 +2,24 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import re
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models.resource_reservation import ResourceReservationRequest
 from app.schemas.resource_reservation import (
+    ExternalReservationStatusListResponse,
+    ExternalReservationStatusResponse,
     ReservationAuditLogResponse,
     ResourceReservationActionResponse,
     ResourceReservationRequestListResponse,
     ResourceReservationRequestResponse,
     SlurmReservationItem,
     SlurmReservationListResponse,
+)
+from app.services.mail_service import (
+    MailResult, mail_result_sentence, reservation_approved_mail, reservation_rejected_mail, send_mail,
 )
 from app.services.slurm_service import create_or_update_slurm_reservation, list_slurm_reservations
 from app.utils.timezone import (
@@ -33,6 +38,9 @@ STATUS_SLURM_RESERVED = "SLURM_RESERVED"
 STATUS_SLURM_APPLY_FAILED = "SLURM_APPLY_FAILED"
 STATUS_REJECTED = "REJECTED"
 VALIDATION_OK = "OK"
+NOTIFICATION_SENT = "SENT"
+NOTIFICATION_FAILED = "FAILED"
+NOTIFICATION_SKIPPED = "SKIPPED"
 VALIDATION_ERROR = "ERROR"
 
 
@@ -73,6 +81,59 @@ def _with_source_hint(payload: object, source_hint: str | None) -> object:
         merged["sourceSystem"] = source_hint
         return merged
     return payload
+
+
+def get_external_reservation_status(db: Session, *, source_system: str, request_id: int) -> ExternalReservationStatusResponse:
+    """연동처 자신이 접수한 요청만 돌려준다. 다른 연동처의 요청은 없는 것과 같게 취급한다."""
+    request = db.get(ResourceReservationRequest, request_id)
+    if request is None or request.source_system != source_system:
+        raise LookupError("예약 요청을 찾을 수 없습니다.")
+    return _to_external_status(request)
+
+
+def list_external_reservation_statuses(
+    db: Session, *, source_system: str, external_ticket_id: str | None, status: str | None, limit: int, offset: int,
+) -> ExternalReservationStatusListResponse:
+    conditions = [ResourceReservationRequest.source_system == source_system]
+    if external_ticket_id:
+        conditions.append(ResourceReservationRequest.external_ticket_id == external_ticket_id)
+    if status:
+        conditions.append(ResourceReservationRequest.status == status)
+    total = db.scalar(select(func.count()).select_from(ResourceReservationRequest).where(*conditions)) or 0
+    rows = db.execute(
+        select(ResourceReservationRequest).where(*conditions)
+        .order_by(ResourceReservationRequest.id.desc()).limit(limit).offset(offset)
+    ).scalars().all()
+    return ExternalReservationStatusListResponse(
+        total=total, limit=limit, offset=offset, items=[_to_external_status(row) for row in rows])
+
+
+def _to_external_status(request: ResourceReservationRequest) -> ExternalReservationStatusResponse:
+    reserved = request.status == STATUS_SLURM_RESERVED
+    return ExternalReservationStatusResponse(
+        requestId=str(request.id),
+        externalTicketId=request.external_ticket_id,
+        status=request.status,
+        validationStatus=request.validation_status,
+        validationMessages=_as_string_list(request.validation_messages_json),
+        title=request.title,
+        requesterUsername=request.requester_username,
+        partitionType=request.partition_type,
+        slurmPartition=request.slurm_partition,
+        requestedCpuCores=request.requested_cpu_cores,
+        requestedMemoryGb=request.requested_memory_gb,
+        requestedGpuNodes=request.requested_gpu_nodes,
+        startAt=to_kst_iso_business(request.start_at),
+        endAt=to_kst_iso_business(request.end_at),
+        durationMinutes=request.duration_minutes,
+        # 예약 이름은 승인 시점에 정해지지만, Slurm 에 실제로 생긴 뒤에만 알려 준다.
+        slurmReservationName=request.slurm_reservation_name if reserved else None,
+        rejectionReason=request.rejection_reason if request.status == STATUS_REJECTED else None,
+        approvedAt=to_kst_iso_system(request.approved_at),
+        rejectedAt=to_kst_iso_system(request.rejected_at),
+        createdAt=to_kst_iso_system(request.created_at) or "",
+        updatedAt=to_kst_iso_system(request.updated_at) or "",
+    )
 
 
 def list_resource_reservation_requests(db: Session) -> ResourceReservationRequestListResponse:
@@ -339,12 +400,54 @@ def reject_resource_reservation_request(
     request.updated_at = now
     db.commit()
     db.refresh(request)
+    mail = _notify_requester(db, request)
     return ResourceReservationActionResponse(
         success=True,
         status=request.status,
         requestId=str(request.id),
-        message="예약 요청이 거절되었습니다.",
+        message=f"예약 요청이 거절되었습니다. {mail_result_sentence(mail)}",
     )
+
+
+def resend_reservation_notification(db: Session, *, request_id: int) -> ResourceReservationActionResponse:
+    request = _get_request_or_raise(db, request_id)
+    if request.status not in {STATUS_SLURM_RESERVED, STATUS_REJECTED}:
+        raise ValueError("승인되어 예약이 생성됐거나 거절된 요청만 결과 메일을 보낼 수 있습니다.")
+    mail = _notify_requester(db, request)
+    return ResourceReservationActionResponse(
+        success=mail.ok and not mail.skipped,
+        status=request.status,
+        requestId=str(request.id),
+        slurmReservationName=request.slurm_reservation_name,
+        message=mail_result_sentence(mail).removeprefix("다만 "),
+    )
+
+
+def _notify_requester(db: Session, request: ResourceReservationRequest) -> MailResult:
+    """신청자에게 결과 메일을 보내고 발송 결과를 요청에 남긴다. 실패해도 승인·거절은 그대로 둔다."""
+    fields = {"title": request.title or "", "username": request.requester_username or ""}
+    if request.status == STATUS_REJECTED:
+        subject, body = reservation_rejected_mail(**fields, reason=request.rejection_reason)
+    else:
+        subject, body = reservation_approved_mail(
+            **fields, reservation_name=request.slurm_reservation_name, partition=request.slurm_partition,
+            start_at=_mail_time(request.start_at), end_at=_mail_time(request.end_at))
+    mail = send_mail(request.notification_email, subject, body)
+    request.notification_status = (
+        NOTIFICATION_SKIPPED if mail.skipped else NOTIFICATION_SENT if mail.ok else NOTIFICATION_FAILED)
+    request.notification_error = None if mail.ok and not mail.skipped else mail.detail
+    db.commit()
+    db.refresh(request)
+    return mail
+
+
+def _mail_time(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    # 예약 시각은 to_kst_iso_business 와 같게, 시간대 없는 값을 KST 로 본다.
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=KST)
+    return value.astimezone(KST).strftime("%Y-%m-%d %H:%M (KST)")
 
 
 def retry_slurm_reservation_request(
@@ -556,12 +659,13 @@ def _apply_slurm_payload(
         request.slurm_error = None
         db.commit()
         db.refresh(request)
+        mail = _notify_requester(db, request)
         return ResourceReservationActionResponse(
             success=True,
             status=request.status,
             requestId=str(request.id),
             slurmReservationName=request.slurm_reservation_name,
-            message=success_message,
+            message=f"{success_message} {mail_result_sentence(mail)}",
         )
 
     request.status = STATUS_SLURM_APPLY_FAILED
@@ -607,6 +711,8 @@ def _to_list_item(request: ResourceReservationRequest) -> ResourceReservationReq
         rejectedBy=request.rejected_by,
         rejectedAt=to_kst_iso_system(request.rejected_at),
         slurmError=request.slurm_error,
+        notificationStatus=request.notification_status,
+        notificationError=request.notification_error,
         createdAt=to_kst_iso_system(request.created_at) or "",
         updatedAt=to_kst_iso_system(request.updated_at) or "",
         auditLogs=_build_audit_logs(request),

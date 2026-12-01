@@ -10,6 +10,38 @@ class TdResourceReservationResponse(BaseModel):
     duplicated: bool | None = None
 
 
+class ExternalReservationStatusResponse(BaseModel):
+    """연동처에 돌려주는 예약 요청 상태. 관리자 메모·처리자·Slurm 원본 응답은 담지 않는다."""
+    requestId: str
+    externalTicketId: str | None
+    status: str
+    validationStatus: str
+    validationMessages: list[str]
+    title: str | None
+    requesterUsername: str | None
+    partitionType: str | None
+    slurmPartition: str | None
+    requestedCpuCores: int | None
+    requestedMemoryGb: int | None
+    requestedGpuNodes: int | None
+    startAt: str | None
+    endAt: str | None
+    durationMinutes: int | None
+    slurmReservationName: str | None
+    rejectionReason: str | None
+    approvedAt: str | None
+    rejectedAt: str | None
+    createdAt: str
+    updatedAt: str
+
+
+class ExternalReservationStatusListResponse(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: list[ExternalReservationStatusResponse]
+
+
 class ReservationAuditLogResponse(BaseModel):
     action: str
     actor: str
@@ -45,6 +77,8 @@ class ResourceReservationRequestResponse(BaseModel):
     rejectedBy: str | None
     rejectedAt: str | None
     slurmError: str | None
+    notificationStatus: str | None
+    notificationError: str | None
     createdAt: str
     updatedAt: str
     auditLogs: list[ReservationAuditLogResponse]

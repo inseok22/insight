@@ -19,6 +19,7 @@ from app.services.resource_reservation_service import (
     list_resource_reservation_requests,
     list_resource_reservations,
     reject_resource_reservation_request,
+    resend_reservation_notification,
     retry_slurm_reservation_request,
 )
 
@@ -92,6 +93,20 @@ def retry_resource_reservation_slurm(
             request_id=request_id,
             admin_memo=payload.adminMemo,
         )
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post("/reservation-requests/{request_id}/resend-notification", response_model=ResourceReservationActionResponse)
+def resend_resource_reservation_notification(
+    request_id: int,
+    _: AdminUserDep,
+    db: AdminDbDep,
+) -> ResourceReservationActionResponse:
+    try:
+        return resend_reservation_notification(db, request_id=request_id)
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:

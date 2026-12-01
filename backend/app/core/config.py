@@ -16,6 +16,24 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 ENV_FILE = BASE_DIR / ".env"
 
 
+EXTERNAL_API_KEY_MIN_LENGTH = 24
+
+
+def parse_external_api_keys(value: str) -> dict[str, str]:
+    """"이름=키,이름=키" 를 {키: 이름} 으로 바꾼다. 오류 문구에는 키 값을 넣지 않는다."""
+    clients: dict[str, str] = {}
+    for item in filter(None, (part.strip() for part in value.split(","))):
+        name, separator, key = (piece.strip() for piece in item.partition("="))
+        if not separator or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,49}", name):
+            raise ValueError("EXTERNAL_API_KEYS must be name=key pairs separated by commas (name: letters, digits, _ . -)")
+        if len(key) < EXTERNAL_API_KEY_MIN_LENGTH or not re.fullmatch(r"[A-Za-z0-9_.~+/-]+", key):
+            raise ValueError(f"EXTERNAL_API_KEYS key for {name} must be {EXTERNAL_API_KEY_MIN_LENGTH}+ characters of letters, digits, _ . ~ + / -")
+        if key in clients or name in clients.values():
+            raise ValueError("EXTERNAL_API_KEYS must not repeat a name or a key")
+        clients[key] = name
+    return clients
+
+
 class Settings(BaseSettings):
     app_name: str = "TSlurmOps API"
     api_v1_prefix: str = "/api/v1"
@@ -59,6 +77,8 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     terminal_targets: str = "master,node-a,node-b"
     td_api_key: str | None = Field(default=None, validation_alias="TD_API_KEY")
+    # /api/external/v1 연동처별 API 키. "이름=키,이름=키" 형식이며 이름이 그 연동처의 sourceSystem 이 된다.
+    external_api_keys: str = Field(default="", repr=False, validation_alias="EXTERNAL_API_KEYS")
     slurm_rest_base_url: str = Field(default="http://slurmrestd:6820", validation_alias="SLURM_REST_BASE_URL")
     slurm_rest_api_version: str = Field(default="v0.0.44", validation_alias="SLURM_REST_API_VERSION")
     slurm_rest_user_name: str | None = Field(default=None, validation_alias="SLURM_REST_USER_NAME")
@@ -84,6 +104,18 @@ class Settings(BaseSettings):
         default="/usr/local/bin/lsc-sync-now.sh && /usr/local/bin/make_home.sh",
         validation_alias="LSC_SYNC_COMMAND",
     )
+
+    # 승인·반려 결과 메일. 기본은 꺼져 있고, 고객사 SMTP 서버가 있을 때만 켠다.
+    mail_enabled: bool = Field(default=False, validation_alias="MAIL_ENABLED")
+    smtp_host: str = Field(default="", validation_alias="SMTP_HOST")
+    smtp_port: int = Field(default=587, ge=1, le=65535, validation_alias="SMTP_PORT")
+    # starttls: 평문 접속 뒤 암호화(보통 587), ssl: 처음부터 암호화(보통 465), none: 암호화 없음(보통 25)
+    smtp_security: Literal["starttls", "ssl", "none"] = Field(default="starttls", validation_alias="SMTP_SECURITY")
+    smtp_username: str = Field(default="", validation_alias="SMTP_USERNAME")
+    smtp_password: str = Field(default="", repr=False, validation_alias="SMTP_PASSWORD")
+    mail_from: str = Field(default="", validation_alias="MAIL_FROM")
+    # 가입 승인 메일에 적을 Desk 로그인 주소 (비우면 적지 않는다).
+    desk_login_url: str = Field(default="", validation_alias="DESK_LOGIN_URL")
 
     overview_url: str | None = None
     node_url: str | None = None
@@ -125,6 +157,12 @@ class Settings(BaseSettings):
                 raise ValueError("Use an HTTP(S) base URL without credentials, query or fragment")
         return value
 
+    @field_validator("external_api_keys")
+    @classmethod
+    def validate_external_api_keys(cls, value: str) -> str:
+        parse_external_api_keys(value)
+        return value
+
     @field_validator("slurm_reservation_partition")
     @classmethod
     def validate_reservation_partition(cls, value: str) -> str:
@@ -159,6 +197,11 @@ class Settings(BaseSettings):
             if normalized in {"release", "production", "prod"}:
                 return False
         return value
+
+    @property
+    def external_api_clients(self) -> dict[str, str]:
+        """API 키 -> 연동처 이름."""
+        return parse_external_api_keys(self.external_api_keys)
 
     @property
     def cors_origins_list(self) -> list[str]:

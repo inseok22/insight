@@ -80,6 +80,21 @@ RESOURCE_RESERVATIONS_ENABLED=true
 #SLURM_RESERVATION_PARTITION=
 # Desk 연동 API 키 (연동할 때만)
 #TD_API_KEY=
+# 그 밖의 연동처용 API 키 (/api/external/v1). 이름=키 를 쉼표로 이어 적고, 키는 24자 이상으로 만듭니다.
+# 예: openssl rand -hex 24
+#EXTERNAL_API_KEYS=axportal=<키>
+
+# 승인·반려 결과 메일 (가입신청, 자원예약). 고객사 SMTP 서버가 있을 때만 켭니다.
+MAIL_ENABLED=false
+#SMTP_HOST=
+#SMTP_PORT=587
+# starttls(보통 587) / ssl(보통 465) / none(보통 25)
+#SMTP_SECURITY=starttls
+#SMTP_USERNAME=
+#SMTP_PASSWORD=
+#MAIL_FROM=
+# 가입 승인 메일에 적을 Desk 로그인 주소 (비우면 적지 않습니다)
+#DESK_LOGIN_URL=
 """
 
 def run(args, **kwargs):

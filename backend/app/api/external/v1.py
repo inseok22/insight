@@ -1,0 +1,108 @@
+"""연동처 공용 API. 연동처마다 API 키를 따로 두고, 각자 접수한 예약 요청만 보고 다룰 수 있다.
+
+기존 /external/td 경로는 그대로 두고, 새 연동처는 이 경로를 쓴다.
+"""
+from json import JSONDecodeError
+from secrets import compare_digest
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.db.session import get_admin_db
+from app.dependencies.features import require_feature
+from app.schemas.resource_reservation import (
+    ExternalReservationStatusListResponse,
+    ExternalReservationStatusResponse,
+    TdResourceReservationResponse,
+)
+from app.services.resource_reservation_service import (
+    VALIDATION_ERROR,
+    get_external_reservation_status,
+    list_external_reservation_statuses,
+    receive_resource_reservation_request,
+)
+
+router = APIRouter(prefix="/external/v1", tags=["external-v1"],
+                   dependencies=[Depends(require_feature("resource_reservations"))])
+AdminDbDep = Annotated[Session, Depends(get_admin_db)]
+ReservationStatus = Literal["PENDING_APPROVAL", "VALIDATION_FAILED", "APPLYING_TO_SLURM", "SLURM_RESERVED",
+                            "SLURM_APPLY_FAILED", "REJECTED"]
+
+
+def authenticate_client(
+    authorization: Annotated[str | None, Header()] = None,
+    x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
+) -> str:
+    """API 키로 연동처를 가려내 그 이름을 돌려준다."""
+    token = x_api_key
+    if not token and authorization:
+        scheme, _, value = authorization.partition(" ")
+        if scheme.lower() == "bearer":
+            token = value.strip()
+    if not token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="X-API-Key 또는 Authorization: Bearer 토큰이 필요합니다.")
+    client = None
+    # 일치하는 키를 찾은 뒤에도 끝까지 비교해 응답 시간으로 키를 추측하기 어렵게 한다.
+    for key, name in get_settings().external_api_clients.items():
+        if compare_digest(token.encode(), key.encode()):
+            client = name
+    if client is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="API 키가 올바르지 않습니다.")
+    return client
+
+
+ClientDep = Annotated[str, Depends(authenticate_client)]
+
+
+@router.post("/resource-reservation-requests", response_model=TdResourceReservationResponse,
+             response_model_exclude_none=True)
+async def create_reservation_request(request: Request, client: ClientDep, db: AdminDbDep) -> TdResourceReservationResponse:
+    try:
+        payload = await request.json()
+    except (JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON request body.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="요청 본문은 JSON 객체여야 합니다.")
+
+    # 출처는 본문이 아니라 API 키로 정한다. 중복 방지 키도 연동처별로 나눠 서로의 요청과 섞이지 않게 한다.
+    payload = {**payload, "sourceSystem": client}
+    idempotency_key = payload.get("idempotencyKey")
+    if isinstance(idempotency_key, (str, int)) and str(idempotency_key).strip():
+        payload["idempotencyKey"] = f"{client}:{str(idempotency_key).strip()}"
+
+    result = receive_resource_reservation_request(db, payload)
+    saved = result.request
+    if result.duplicated:
+        message = "이미 접수된 예약 요청입니다."
+    elif saved.validation_status == VALIDATION_ERROR:
+        message = "자원 예약 요청은 접수되었지만 검증 오류가 있습니다."
+    else:
+        message = "자원 예약 요청이 접수되었습니다."
+    return TdResourceReservationResponse(
+        accepted=True, requestId=str(saved.id), status=saved.status, validationStatus=saved.validation_status,
+        duplicated=True if result.duplicated else None, message=message)
+
+
+@router.get("/resource-reservation-requests", response_model=ExternalReservationStatusListResponse)
+def read_reservation_requests(
+    client: ClientDep,
+    db: AdminDbDep,
+    external_ticket_id: Annotated[str | None, Query(alias="externalTicketId", max_length=100)] = None,
+    reservation_status: Annotated[ReservationStatus | None, Query(alias="status")] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ExternalReservationStatusListResponse:
+    return list_external_reservation_statuses(
+        db, source_system=client, external_ticket_id=external_ticket_id, status=reservation_status,
+        limit=limit, offset=offset)
+
+
+@router.get("/resource-reservation-requests/{request_id}", response_model=ExternalReservationStatusResponse)
+def read_reservation_request(request_id: int, client: ClientDep, db: AdminDbDep) -> ExternalReservationStatusResponse:
+    try:
+        return get_external_reservation_status(db, source_system=client, request_id=request_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

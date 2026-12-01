@@ -107,6 +107,42 @@ LSC를 붙이면 승인 즉시 OpenLDAP 계정이 만들어집니다. 기본은 
 - 동기화가 실패해도 승인은 유지되고, 승인 화면에 실패 사유가 표시됩니다.
 - 이미 LDAP에 있는 계정의 `uidNumber`가 10005 이상이면 새로 발급되는 번호와 겹칠 수 있으니 먼저 확인합니다.
 
+### 외부 연동 API
+
+포탈 같은 다른 시스템이 자원 예약을 넣고 결과를 조회할 때 쓰는 경로입니다. 기존 Desk 연동(`/api/external/td/`, `TD_API_KEY`)은 그대로 동작합니다.
+
+| 호출 | 내용 |
+|---|---|
+| `POST /api/external/v1/resource-reservation-requests` | 예약 요청 접수 |
+| `GET /api/external/v1/resource-reservation-requests/{requestId}` | 요청 하나의 상태 조회 |
+| `GET /api/external/v1/resource-reservation-requests` | 자기 요청 목록 (`externalTicketId`, `status`, `limit`, `offset`) |
+
+- 연동처마다 키를 따로 발급해 `runtime/site.env`의 `EXTERNAL_API_KEYS=이름=키,이름=키`에 적습니다. 키는 `openssl rand -hex 24`처럼 24자 이상으로 만들고, 호출할 때 `X-API-Key` 헤더(또는 `Authorization: Bearer`)로 보냅니다.
+- 이름이 그 연동처의 출처(`sourceSystem`)가 됩니다. 연동처는 자기가 접수한 요청만 조회할 수 있고, 관리자 메모·처리자·Slurm 오류 원문은 응답에 나가지 않습니다.
+- 통신은 Insight의 HTTPS 8443 포트 하나만 쓰며, `RESOURCE_RESERVATIONS_ENABLED=false`이면 전부 차단됩니다.
+- 연동처 이름을 바꾸면 이전 이름으로 접수된 요청은 조회되지 않습니다.
+
+### 승인·반려 결과 메일
+
+가입신청과 자원예약을 승인하거나 반려하면 신청자 이메일로 결과를 보낼 수 있습니다. 기본은 꺼져 있고, 고객사 SMTP 서버가 있을 때 `runtime/site.env`에서 켭니다.
+
+```
+MAIL_ENABLED=true
+SMTP_HOST=<SMTP 서버>
+SMTP_PORT=587
+SMTP_SECURITY=starttls
+SMTP_USERNAME=<계정, 인증이 없으면 비움>
+SMTP_PASSWORD=<비밀번호>
+MAIL_FROM=<보내는 주소>
+```
+
+- `SMTP_SECURITY`는 `starttls`(보통 587), `ssl`(보통 465), `none`(보통 25) 중 서버에 맞는 것을 고릅니다. Insight 서버에서 SMTP 서버의 그 포트로 나가는 통신이 열려 있어야 합니다.
+- 암호화 접속은 SMTP 서버 인증서를 검증합니다. 사설 인증서를 쓰는 서버면 접속이 실패하므로 `none`으로 내부망 포트를 쓰거나 서버 인증서를 공인 인증서로 맞춥니다.
+- 메일이 실패해도 승인·반려는 그대로 처리되고, 화면에 실패 사유가 표시됩니다.
+- 자원예약은 Slurm 예약이 만들어졌을 때 승인 메일을, 거절했을 때 사유와 함께 반려 메일을 보냅니다. 발송 결과는 요청 상세의 "결과 메일"에 남고, 같은 자리에서 다시 보낼 수 있습니다.
+- 가입신청은 승인 메일에 아이디와 `DESK_LOGIN_URL`(적어 둔 경우)을 넣고 비밀번호는 넣지 않습니다. LSC 동기화가 실패한 승인은 아직 로그인할 수 없으므로 메일을 보내지 않습니다. 거절하면 신청 내용이 지워져 메일을 다시 보낼 수 없습니다.
+- 이메일 주소가 없는 신청은 메일을 건너뛰고 화면에 그 사실을 알립니다.
+
 ### 승인된 사용자 관리
 
 "사용자 관리"는 승인된 사용자 전체를 보여 줍니다. 행을 누르면 성·이름, 이메일, 생년월일, 소속과 비밀번호를 바꿀 수 있습니다. 아이디, UID, 그룹은 바꿀 수 없습니다.

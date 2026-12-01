@@ -21,7 +21,9 @@ import {
   approveResourceReservationRequest,
   fetchResourceReservationRequests,
   rejectResourceReservationRequest,
+  resendReservationNotification,
   retrySlurmReservationRequest,
+  type NotificationStatus,
   type PartitionType,
   type ReservationRequestStatus,
   type ResourceReservationRequest,
@@ -33,7 +35,13 @@ import './ResourceReservationPage.css';
 type RequestStatusFilter = ReservationRequestStatus | 'OPEN' | 'ALL';
 type PartitionFilter = PartitionType | 'ALL';
 type ValidationFilter = ValidationStatus | 'ALL';
-type ActionType = 'approve' | 'reject' | 'retry';
+type ActionType = 'approve' | 'reject' | 'retry' | 'notify';
+
+const notificationTags: Record<NotificationStatus, { color: string; label: string }> = {
+  SENT: { color: 'green', label: '발송 완료' },
+  FAILED: { color: 'red', label: '발송 실패' },
+  SKIPPED: { color: 'default', label: '보내지 않음' },
+};
 
 const statusLabels: Record<ReservationRequestStatus, string> = {
   PENDING_APPROVAL: '승인 대기',
@@ -188,6 +196,21 @@ export default function ResourceReservationApprovalTab() {
     }
   };
 
+  // 처리 결과 문구에는 메일 발송 결과가 함께 온다. 처리는 됐지만 메일이 실패한 경우는 경고로 보여 준다.
+  const showDone = (text: string) => {
+    if (text.includes('실패')) void messageApi.warning(text, 8);
+    else void messageApi.success(text);
+  };
+
+  const resendNotification = (record: ResourceReservationRequest) => {
+    void runAction(record.id, 'notify', async () => {
+      const result = await resendReservationNotification(record.id);
+      if (result.success) messageApi.success(result.message);
+      else void messageApi.warning(result.message, 8);
+      await loadRequests();
+    });
+  };
+
   const approveRequest = (record: ResourceReservationRequest) => {
     modal.confirm({
       title: '예약 요청 승인',
@@ -201,7 +224,7 @@ export default function ResourceReservationApprovalTab() {
       onOk: () => runAction(record.id, 'approve', async () => {
         const result = await approveResourceReservationRequest(record.id);
         if (result.success) {
-          messageApi.success(result.message);
+          showDone(result.message);
         } else {
           messageApi.error(result.slurmError || result.message);
         }
@@ -215,7 +238,7 @@ export default function ResourceReservationApprovalTab() {
     if (!reason?.trim()) return;
     void runAction(record.id, 'reject', async () => {
       const result = await rejectResourceReservationRequest(record.id, reason.trim());
-      messageApi.success(result.message);
+      showDone(result.message);
       await loadRequests();
     });
   };
@@ -233,7 +256,7 @@ export default function ResourceReservationApprovalTab() {
       onOk: () => runAction(record.id, 'retry', async () => {
         const result = await retrySlurmReservationRequest(record.id);
         if (result.success) {
-          messageApi.success(result.message);
+          showDone(result.message);
         } else {
           messageApi.error(result.slurmError || result.message);
         }
@@ -557,6 +580,28 @@ export default function ResourceReservationApprovalTab() {
               <Descriptions.Item label="거절 시간">{formatKstDateTime(selectedRequest.rejectedAt)}</Descriptions.Item>
               <Descriptions.Item label="거절 사유">{valueOrDash(selectedRequest.rejectionReason)}</Descriptions.Item>
               <Descriptions.Item label="관리자 메모">{valueOrDash(selectedRequest.adminMemo)}</Descriptions.Item>
+              <Descriptions.Item label="결과 메일">
+                <Space wrap>
+                  {selectedRequest.notificationStatus ? (
+                    <Tag color={notificationTags[selectedRequest.notificationStatus].color}>
+                      {notificationTags[selectedRequest.notificationStatus].label}
+                    </Tag>
+                  ) : '-'}
+                  {selectedRequest.notificationError ? (
+                    <Typography.Text type="secondary">{selectedRequest.notificationError}</Typography.Text>
+                  ) : null}
+                  {['SLURM_RESERVED', 'REJECTED'].includes(selectedRequest.status) ? (
+                    <Button
+                      size="small"
+                      disabled={actionLoadingKey !== null}
+                      loading={actionLoadingKey === `notify:${selectedRequest.id}`}
+                      onClick={() => resendNotification(selectedRequest)}
+                    >
+                      {selectedRequest.notificationStatus === 'SENT' ? '다시 보내기' : '메일 보내기'}
+                    </Button>
+                  ) : null}
+                </Space>
+              </Descriptions.Item>
             </Descriptions>
 
             <Descriptions title="Slurm 생성 예정 정보" bordered size="small" column={1}>

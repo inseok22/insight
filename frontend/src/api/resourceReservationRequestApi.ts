@@ -8,6 +8,8 @@ export type ReservationRequestStatus =
 
 export type ValidationStatus = 'OK' | 'WARNING' | 'ERROR';
 export type PartitionType = 'GENERAL' | 'BIGMEM' | 'GPU';
+// 결과 메일 발송 상태. 아직 보낼 일이 없었으면 null.
+export type NotificationStatus = 'SENT' | 'FAILED' | 'SKIPPED';
 
 export interface ReservationAuditLog {
   action: string;
@@ -57,6 +59,8 @@ export interface ResourceReservationRequest {
   rejectedBy: string | null;
   rejectedAt: string | null;
   slurmError: string | null;
+  notificationStatus: NotificationStatus | null;
+  notificationError: string | null;
   createdAt: string;
   updatedAt: string;
   auditLogs: ReservationAuditLog[];
@@ -117,6 +121,10 @@ export async function retrySlurmReservationRequest(
   adminMemo?: string,
 ): Promise<ResourceReservationActionResponse> {
   return postReservationAction(`${requestId}/retry-slurm`, { adminMemo });
+}
+
+export async function resendReservationNotification(requestId: string): Promise<ResourceReservationActionResponse> {
+  return postReservationAction(`${requestId}/resend-notification`, {});
 }
 
 async function postReservationAction(path: string, body: object): Promise<ResourceReservationActionResponse> {

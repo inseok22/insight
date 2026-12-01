@@ -14,6 +14,7 @@ from app.schemas.user import (
     UserAdminRead, UserApprovalPatch, UserCreate, UserPasswordChange, UserProfilePatch, UserRead,
 )
 from app.services.lsc_sync import run_lsc_sync
+from app.services.mail_service import mail_result_sentence, send_mail, signup_approved_mail, signup_rejected_mail
 from app.services.user_service import (
     LDAP_PROFILE_FIELDS, approve_user, change_user_password, create_user, get_user_by_id, list_users,
     reject_user, update_user_profile,
@@ -62,19 +63,30 @@ def read_user_detail(user_id: int, _: AdminUserDep, db: UserDbDep) -> UserAdminR
 def patch_user_approval(user_id: int, payload: UserApprovalPatch, current_admin: AdminUserDep, db: UserDbDep) -> MessageResponse:
     try:
         if payload.status == ApprovalStatus.APPROVED:
-            approve_user(db, user_id=user_id, reviewed_by=current_admin.username)
+            user = approve_user(db, user_id=user_id, reviewed_by=current_admin.username)
             # 승인 직후 LSC(OpenLDAP) 동기화 즉시 실행. 실패해도 승인은 유지하고 경고만 반환.
             sync = run_lsc_sync()
+            if not sync.ok:
+                # 계정이 아직 OpenLDAP 에 없어 로그인할 수 없으므로 승인 메일은 보내지 않는다.
+                return MessageResponse(
+                    message=f"신청은 승인되었으나 LSC 동기화에 실패했습니다. 수동 확인이 필요합니다. (사유: {sync.detail}) "
+                            "승인 메일은 보내지 않았으니 계정 등록을 마친 뒤 신청자에게 직접 알려 주세요."
+                )
+            mail = send_mail(user.email, *signup_approved_mail(username=user.username, full_name=user.full_name))
             if sync.skipped:
-                return MessageResponse(message="신청이 승인되었습니다. LSC 동기화는 비활성화되어 있어 실행하지 않았습니다.")
-            if sync.ok:
-                return MessageResponse(message="신청이 승인되고 LSC 동기화가 완료되었습니다.")
-            return MessageResponse(
-                message=f"신청은 승인되었으나 LSC 동기화에 실패했습니다. 수동 확인이 필요합니다. (사유: {sync.detail})"
-            )
+                done = "신청이 승인되었습니다. LSC 동기화는 비활성화되어 있어 실행하지 않았습니다."
+            else:
+                done = "신청이 승인되고 LSC 동기화가 완료되었습니다."
+            return MessageResponse(message=f"{done} {mail_result_sentence(mail)}")
         if payload.status == ApprovalStatus.REJECTED:
+            # 거절하면 신청 레코드가 지워지므로 메일에 쓸 값을 먼저 꺼내 둔다.
+            user = get_user_by_id(db, user_id)
+            recipient = (user.email, user.username, user.full_name) if user else None
             reject_user(db, user_id=user_id)
-            return MessageResponse(message="신청이 반려되어 삭제되었습니다.")
+            email, username, full_name = recipient
+            mail = send_mail(email, *signup_rejected_mail(
+                username=username, full_name=full_name, reason=payload.rejection_reason))
+            return MessageResponse(message=f"신청이 반려되어 삭제되었습니다. {mail_result_sentence(mail)}")
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="지원하지 않는 상태입니다.")
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

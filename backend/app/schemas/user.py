@@ -70,6 +70,9 @@ class UserApprovalPatch(BaseModel):
     def validate_rejection_reason(self) -> "UserApprovalPatch":
         if self.status == ApprovalStatus.APPROVED:
             self.rejection_reason = None
+        elif self.rejection_reason is not None:
+            # 반려 메일 본문에 들어가므로 앞뒤 공백을 떼고, 빈 값은 사유 없음으로 본다.
+            self.rejection_reason = self.rejection_reason.strip() or None
         return self
 
 
