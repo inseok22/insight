@@ -21,18 +21,7 @@ class LscSyncResult:
     skipped: bool = False
 
 
-def run_lsc_sync() -> LscSyncResult:
-    """원격 서버에 SSH로 접속해 LSC 동기화 스크립트를 순차 실행한다.
-
-    설정된 명령(lsc_sync_command)을 원격 셸에서 그대로 실행하므로,
-    기본값은 `lsc-sync-now.sh && make_home.sh` 순차 실행이다.
-    """
-    settings = get_settings()
-
-    if not settings.lsc_sync_enabled:
-        logger.info("LSC 동기화 비활성화 상태(LSC_SYNC_ENABLED=false), 건너뜀")
-        return LscSyncResult(ok=True, detail="동기화 비활성화 상태로 건너뜀", skipped=True)
-
+def _ssh_command(settings, remote_command: str) -> list[str]:
     cmd = [
         "ssh",
         "-p",
@@ -48,10 +37,41 @@ def run_lsc_sync() -> LscSyncResult:
     ]
     if settings.lsc_ssh_key_path:
         cmd += ["-i", settings.lsc_ssh_key_path]
-    cmd += [
-        f"{settings.lsc_ssh_user}@{settings.lsc_ssh_host}",
-        settings.lsc_sync_command,
-    ]
+    return cmd + [f"{settings.lsc_ssh_user}@{settings.lsc_ssh_host}", remote_command]
+
+
+def check_lsc_connection() -> LscSyncResult:
+    """동기화 스크립트는 실행하지 않고 SSH 접속(주소·포트·계정·키)만 확인한다. 설치 점검용."""
+    settings = get_settings()
+    if not settings.lsc_sync_enabled:
+        return LscSyncResult(ok=True, detail="LSC 동기화 비활성화 상태", skipped=True)
+    target = f"{settings.lsc_ssh_user}@{settings.lsc_ssh_host}:{settings.lsc_ssh_port}"
+    try:
+        proc = subprocess.run(_ssh_command(settings, "true"), capture_output=True, text=True,
+                              timeout=min(settings.lsc_ssh_timeout, 30) + 5, check=False)
+    except FileNotFoundError:
+        return LscSyncResult(ok=False, detail="서버에 ssh 클라이언트가 설치되어 있지 않습니다.")
+    except subprocess.TimeoutExpired:
+        return LscSyncResult(ok=False, detail=f"{target} 에 제한 시간 안에 접속하지 못했습니다.")
+    if proc.returncode == 0:
+        return LscSyncResult(ok=True, detail=f"{target} SSH 접속 확인")
+    lines = [line for line in (proc.stderr or "").strip().splitlines() if not line.startswith("Warning:")]
+    return LscSyncResult(ok=False, detail=f"{target}: " + (lines[-1][-300:] if lines else f"종료 코드 {proc.returncode}"))
+
+
+def run_lsc_sync() -> LscSyncResult:
+    """원격 서버에 SSH로 접속해 LSC 동기화 스크립트를 순차 실행한다.
+
+    설정된 명령(lsc_sync_command)을 원격 셸에서 그대로 실행하므로,
+    기본값은 `lsc-sync-now.sh && make_home.sh` 순차 실행이다.
+    """
+    settings = get_settings()
+
+    if not settings.lsc_sync_enabled:
+        logger.info("LSC 동기화 비활성화 상태(LSC_SYNC_ENABLED=false), 건너뜀")
+        return LscSyncResult(ok=True, detail="동기화 비활성화 상태로 건너뜀", skipped=True)
+
+    cmd = _ssh_command(settings, settings.lsc_sync_command)
 
     target = f"{settings.lsc_ssh_user}@{settings.lsc_ssh_host}:{settings.lsc_ssh_port}"
     logger.info("LSC 동기화 실행: %s -> %s", target, settings.lsc_sync_command)

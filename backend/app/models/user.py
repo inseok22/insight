@@ -18,7 +18,7 @@ class User(UserBase):
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
     username: Mapped[str] = mapped_column(String(50), unique=True, index=True)    # LDAP uid
-    password_hash: Mapped[str] = mapped_column(String(255))                       # {SSHA}, LDAP userPassword
+    password_hash: Mapped[str] = mapped_column(String(255))                       # {SSHA} 또는 {ARGON2}, LDAP userPassword
     gecos: Mapped[str] = mapped_column(String(50), default="USER", server_default="USER", nullable=False)  # LDAP gecos (USER 고정)
     surname: Mapped[str | None] = mapped_column(String(50), nullable=True)        # LDAP sn (성)
     given_name: Mapped[str | None] = mapped_column(String(50), nullable=True)     # LDAP cn (이름)

@@ -31,8 +31,8 @@ class RenderTest(unittest.TestCase):
             setattr(self, name, patcher.start())
             self.addCleanup(patcher.stop)
 
-    def render(self, host='10.2.3.4', domains=(), port=8443, grafana=None):
-        insight.render(self.folder, self.manifest, host, list(domains), self.hash, port, grafana)
+    def render(self, host='10.2.3.4', domains=(), port=8443, grafana=None, lsc_db=None):
+        insight.render(self.folder, self.manifest, host, list(domains), self.hash, port, grafana, lsc_db)
         return json.loads((self.folder / 'compose.json').read_text())
 
     def env(self, name='backend.env'):
@@ -79,7 +79,10 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(env['GPU_URL'], "'/grafana/d/dcgm/gpu?orgId=1&kiosk'")
         self.assertEqual(env['NODE_URL'], "'/grafana/d/rYdddlPWk/server?orgId=1&kiosk'")
         # Commented defaults must not override backend defaults with empty values.
-        self.assertFalse({'TD_API_KEY', 'SLURM_REST_USER_TOKEN', 'SLURM_REST_BASE_URL'} & set(env))
+        self.assertFalse({'TD_API_KEY', 'SLURM_REST_USER_TOKEN', 'SLURM_REST_BASE_URL', 'SLURM_RESERVATION_PARTITION',
+                          'DESK_PASSWORD_SCHEME', 'LSC_SSH_HOST', 'LSC_SSH_PORT', 'LSC_SYNC_COMMAND'} & set(env))
+        self.assertIn('#SLURM_RESERVATION_PARTITION=', (self.folder / 'site.env').read_text())
+        self.assertIn('#DESK_PASSWORD_SCHEME=argon2', (self.folder / 'site.env').read_text())
 
     def test_grafana_and_prometheus_are_not_part_of_the_bundle(self):
         compose = self.render()
@@ -108,6 +111,56 @@ class RenderTest(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     self.render(grafana=value)
+
+    def test_lsc_database_port_is_closed_unless_requested(self):
+        services = self.render()['services']
+        self.assertNotIn('ports', services['mariadb'])
+        self.assertFalse((self.folder / 'lsc-db.env').exists())
+        # The sync key folder is root-only on the server and read-only in the container.
+        self.assertIn('./secrets:/secrets:ro', services['backend']['volumes'])
+        self.assertEqual((self.folder / 'secrets').stat().st_mode & 0o777, 0o700)
+        self.assertEqual(services['backend']['extra_hosts'], ['host.docker.internal:host-gateway'])
+
+        services = self.render(lsc_db='127.0.0.1:13306')['services']
+        self.assertEqual(services['mariadb']['ports'], ['127.0.0.1:13306:3306'])
+        self.assertNotIn('ports', services['backend'])
+        details = (self.folder / 'lsc-db.env').read_text()
+        self.assertEqual((self.folder / 'lsc-db.env').stat().st_mode & 0o777, 0o600)
+        credentials = json.loads((self.folder / 'credentials.json').read_text())
+        self.assertIn('LSC_DB_USER=lsc_reader', details)
+        self.assertIn(f"LSC_DB_PASSWORD={credentials['lsc']}", details)
+        self.assertIn('jdbc:mariadb://127.0.0.1:13306/desk_users', details)
+        # LSC never receives the application or root database passwords.
+        for key in ('root', 'db', 'jwt'):
+            self.assertNotIn(credentials[key], details)
+        self.assertEqual(len({credentials[key] for key in ('root', 'db', 'jwt', 'lsc')}), 4)
+        self.assertNotIn(credentials['lsc'], (self.folder / 'compose.json').read_text())
+        self.assertNotIn(credentials['lsc'], (self.folder / 'init.sql').read_text())
+
+        self.assertNotIn('ports', self.render(lsc_db='off')['services']['mariadb'])
+        self.assertFalse((self.folder / 'lsc-db.env').exists())
+        for value in ('13306', 'localhost:13306', '127.0.0.1:80', '127.0.0.1:70000', '127.0.0.1:13306:3306',
+                      '127.0.0.1:13306; x', 'db.example.test:13306'):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    self.render(lsc_db=value)
+
+    def test_lsc_account_is_read_only_and_removed_when_the_port_is_closed(self):
+        calls = []
+        with patch.object(insight, 'compose', side_effect=lambda *a, **k: calls.append((a, k))):
+            self.render(lsc_db='127.0.0.1:13306')
+            insight.sync_lsc_account(self.folder)
+            self.render(lsc_db='off')
+            insight.sync_lsc_account(self.folder)
+        opened, closed = (call[1]['input'] for call in calls)
+        credentials = json.loads((self.folder / 'credentials.json').read_text())
+        self.assertIn("GRANT SELECT ON desk_users.* TO 'lsc_reader'@'%'", opened)
+        self.assertNotRegex(opened, r'GRANT (ALL|INSERT|UPDATE|DELETE)|insight_admin')
+        # Only the password hash travels to the database client, never the password itself.
+        self.assertIn(insight.native_hash(credentials['lsc']), opened)
+        self.assertNotIn(credentials['lsc'], opened)
+        self.assertNotIn(credentials['lsc'], json.dumps([str(call[0]) for call in calls]))
+        self.assertEqual(closed.strip(), "DROP USER IF EXISTS 'lsc_reader'@'%';")
 
     def test_reconfigure_preserves_site_files_and_credentials(self):
         self.render()

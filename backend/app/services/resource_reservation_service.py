@@ -6,6 +6,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.resource_reservation import ResourceReservationRequest
 from app.schemas.resource_reservation import (
     ReservationAuditLogResponse,
@@ -356,9 +357,9 @@ def retry_slurm_reservation_request(
     if request.status != STATUS_SLURM_APPLY_FAILED:
         raise ValueError("Slurm 반영 실패 상태의 요청만 재시도할 수 있습니다.")
 
-    payload = request.slurm_payload_json if isinstance(request.slurm_payload_json, dict) else build_slurm_reservation_payload(request)
-    if "name" not in payload:
-        payload = build_slurm_reservation_payload(request)
+    # 저장해 둔 payload를 다시 보내지 않고 새로 만든다. 예약 이름은 처음 정한 것을 그대로 쓰므로 같은
+    # 예약을 가리키고, payload 형식을 고친 뒤에는 실패했던 요청도 재시도로 고친 형식이 나간다.
+    payload = build_slurm_reservation_payload(request)
     now = datetime.now(timezone.utc)
     request.slurm_reservation_name = str(payload["name"])
     request.slurm_payload_json = payload
@@ -384,7 +385,9 @@ def build_slurm_reservation_payload(request: ResourceReservationRequest) -> dict
     )
     payload: dict[str, object] = {
         "name": reservation_name,
-        "users": request.requester_username,
+        # slurmrestd v0.0.44는 users를 목록으로 받는다. 문자열로 보내면 경고와 함께 버려져
+        # 사용자 없는 예약이 되고 "Invalid account or account/partition combination"(2045)으로 거절된다.
+        "users": [request.requester_username],
         "partition": request.slurm_partition,
         "start_time": {"set": True, "infinite": False, "number": epoch_seconds_from_kst_business_datetime(request.start_at)},
         "duration": {"set": True, "infinite": False, "number": request.duration_minutes},
@@ -749,19 +752,20 @@ def _parse_optional_int(value: str | None, field_name: str, messages: list[str])
 def _map_partition(label: str | None) -> tuple[str | None, str | None]:
     """OOD partitionLabel("GPU"/"General"/"BigMem")을 (자원 유형, Slurm 파티션 이름)으로 변환한다.
 
-    현재 실제 Slurm 파티션은 bridge_1 단일이라 세 라벨 모두 bridge_1로 보낸다.
-    Slurm 파티션이 늘어나면 아래 매핑의 두 번째 값만 바꾸면 된다.
+    Slurm 파티션은 현장마다 이름이 달라 SLURM_RESERVATION_PARTITION 설정에서 읽는다. 지금은 세 라벨
+    모두 그 한 파티션으로 보낸다. 라벨별로 파티션을 나눠야 하면 아래 두 번째 값을 나눈다.
     (자원 유형 GENERAL/BIGMEM/GPU 구분은 자원 필드 매핑/검증용으로 유지한다.)
     """
     if not label:
         return None, None
+    partition = get_settings().slurm_reservation_partition
     normalized = label.lower()
     if "일반" in label or "general" in normalized:
-        return "GENERAL", "bridge_1"
+        return "GENERAL", partition
     if "대용량" in label or "bigmem" in normalized:
-        return "BIGMEM", "bridge_1"
+        return "BIGMEM", partition
     if "gpu" in normalized:
-        return "GPU", "bridge_1"
+        return "GPU", partition
     return None, None
 
 

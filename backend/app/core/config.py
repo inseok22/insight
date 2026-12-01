@@ -2,6 +2,7 @@ from functools import lru_cache
 import base64
 import binascii
 from pathlib import Path
+import re
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -25,6 +26,9 @@ class Settings(BaseSettings):
     resource_reservations_enabled: bool = True
     # 가입신청·승인 관리. insight 범위에서만 적용되며 기본값은 기존 납품과 같은 비활성이다.
     signup_enabled: bool = False
+    # 가입 비밀번호(LDAP userPassword) 저장 방식. 기본값은 기존과 같은 {SSHA}(소금 넣은 SHA-1)이다.
+    # argon2 는 {ARGON2}$argon2id$... 로 저장하며 OpenLDAP 2.5+ 의 argon2 모듈이 로드돼 있어야 로그인된다.
+    desk_password_scheme: Literal["ssha", "argon2"] = "ssha"
     terminal_enabled: bool = True
 
     # Shared demo chat; deployment-specific connections stay in backend environment settings.
@@ -59,6 +63,8 @@ class Settings(BaseSettings):
     slurm_rest_api_version: str = Field(default="v0.0.44", validation_alias="SLURM_REST_API_VERSION")
     slurm_rest_user_name: str | None = Field(default=None, validation_alias="SLURM_REST_USER_NAME")
     slurm_rest_user_token: str | None = Field(default=None, validation_alias="SLURM_REST_USER_TOKEN")
+    # 승인한 예약을 만들 Slurm 파티션. 현장마다 이름이 다르다 (sinfo 의 PARTITION, 끝의 * 는 빼고).
+    slurm_reservation_partition: str = Field(default="bridge_1", validation_alias="SLURM_RESERVATION_PARTITION")
 
     initial_admin_username: str = "admin"
     initial_admin_password: str = "admin"
@@ -117,6 +123,15 @@ class Settings(BaseSettings):
             if (parsed.scheme not in {"http", "https"} or not parsed.hostname
                     or parsed.username or parsed.password or parsed.query or parsed.fragment):
                 raise ValueError("Use an HTTP(S) base URL without credentials, query or fragment")
+        return value
+
+    @field_validator("slurm_reservation_partition")
+    @classmethod
+    def validate_reservation_partition(cls, value: str) -> str:
+        # sinfo marks the default partition with a trailing "*"; that mark is not part of the name.
+        value = value.strip().rstrip("*")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", value):
+            raise ValueError("Use the Slurm partition name as sinfo prints it (letters, digits, _ . -)")
         return value
 
     @field_validator("initial_admin_password_hash")

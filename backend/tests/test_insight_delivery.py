@@ -1,7 +1,7 @@
 """Insight delivery scope: menu set, URL-driven Network, signup/reservation switches."""
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -114,6 +114,29 @@ class InsightDeliveryTest(unittest.TestCase):
         self.assertIn("실행하지 않았습니다", response.json()["message"])
         self.assertNotIn("완료", response.json()["message"])
 
+    def test_lsc_connection_check_never_runs_the_sync_command(self):
+        from app.services import lsc_sync
+        off = Settings(_env_file=None, monitoring_scope="insight", LSC_SYNC_ENABLED=False)
+        on = Settings(_env_file=None, monitoring_scope="insight", LSC_SYNC_ENABLED=True, LSC_SSH_HOST="10.0.0.9",
+                      LSC_SSH_PORT=22, LSC_SSH_KEY_PATH="/secrets/lsc_sync_key")
+        with patch("app.services.lsc_sync.get_settings", return_value=off), \
+             patch("app.services.lsc_sync.subprocess.run") as ssh:
+            self.assertTrue(lsc_sync.check_lsc_connection().skipped)
+            ssh.assert_not_called()
+        for code, stderr, ok in ((0, "", True), (255, "Warning: Permanently added\nPermission denied (publickey).", False)):
+            with self.subTest(code=code), patch("app.services.lsc_sync.get_settings", return_value=on), \
+                 patch("app.services.lsc_sync.subprocess.run",
+                       return_value=SimpleNamespace(returncode=code, stderr=stderr, stdout="")) as ssh:
+                result = lsc_sync.check_lsc_connection()
+            command = ssh.call_args.args[0]
+            self.assertEqual(command[-2:], ["root@10.0.0.9", "true"])
+            self.assertIn("/secrets/lsc_sync_key", command)
+            self.assertNotIn(on.lsc_sync_command, command)
+            self.assertEqual(result.ok, ok)
+            self.assertIn("root@10.0.0.9:22", result.detail)
+        self.assertIn("Permission denied", result.detail)
+        self.assertNotIn("Warning", result.detail)
+
     def test_signup_switch_does_not_open_other_deliveries(self):
         for scope in ("profile", "kac", "gpu_llm"):
             with self.subTest(scope=scope):
@@ -130,6 +153,45 @@ class InsightDeliveryTest(unittest.TestCase):
         for method, path in RESERVATION_ROUTES:
             with self.subTest(enabled=True, path=path):
                 self.assertNotIn(getattr(client, method)(path).status_code, (403, 404))
+
+    def test_reservation_partition_comes_from_site_setting(self):
+        from app.services import resource_reservation_service as service
+
+        payload = {"sourceSystem": "TD", "externalTicketId": "T-1", "requesterUsername": "user2",
+                   "notificationEmail": "user2@example.test", "title": "t", "partitionLabel": "GPU",
+                   "requestedGpuNodes": "1",
+                   "schedule": {"year": "2027", "month": "1", "day": "5", "hour": "9", "minute": "0",
+                                "durationText": "2h"}}
+        for configured, expected in (("axlab_H200_8", "axlab_H200_8"), ("axlab_H200_8*", "axlab_H200_8"),
+                                     (None, "bridge_1")):
+            with self.subTest(configured=configured):
+                overrides = {} if configured is None else {"SLURM_RESERVATION_PARTITION": configured}
+                settings = Settings(_env_file=None, monitoring_scope="insight", **overrides)
+                with patch.object(service, "get_settings", return_value=settings):
+                    request = service._build_request(payload)
+                    self.assertEqual((request.status, request.slurm_partition),
+                                     (service.STATUS_PENDING_APPROVAL, expected))
+                    request.id = 7
+                    slurm_payload = service.build_slurm_reservation_payload(request)
+                    self.assertEqual(slurm_payload["partition"], expected)
+                    # slurmrestd v0.0.44 takes users as a list; a bare string is dropped and the reservation refused.
+                    self.assertEqual(slurm_payload["users"], ["user2"])
+        # A request that failed with an older payload format is retried with a freshly built one.
+        request.status = service.STATUS_SLURM_APPLY_FAILED
+        request.slurm_reservation_name = "T-1"
+        request.slurm_payload_json = {"name": "T-1", "users": "user2", "partition": "bridge_1"}
+        sent = []
+        with patch.object(service, "_get_request_or_raise", return_value=request), \
+             patch.object(service, "create_or_update_slurm_reservation",
+                          side_effect=lambda body: sent.append(body) or SimpleNamespace(
+                              success=True, response_json={}, error=None)):
+            result = service.retry_slurm_reservation_request(MagicMock(), request_id=7)
+        self.assertTrue(result.success)
+        self.assertEqual((sent[0]["name"], sent[0]["users"]), ("T-1", ["user2"]))
+        for bad in ("", "a b", "p;rm", "../x", "*"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValidationError):
+                    Settings(_env_file=None, monitoring_scope="insight", SLURM_RESERVATION_PARTITION=bad)
 
     def test_same_origin_paths_are_accepted_and_unsafe_ones_rejected(self):
         for field in ("gpu_url", "node_url"):

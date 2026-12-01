@@ -99,7 +99,8 @@ class AdminHashTest(unittest.TestCase):
             Settings(_env_file=None, initial_admin_password_hash=encoded)
 
     def test_desk_hash_function_preserves_ldap_ssha_format(self):
-        encoded = hash_password(PASSWORD)
+        self.assertEqual(Settings(_env_file=None).desk_password_scheme, "ssha")
+        encoded = hash_password(PASSWORD, "ssha")
         self.assertTrue(encoded.startswith("{SSHA}"))
         decoded = base64.b64decode(encoded[6:], validate=True)
         self.assertEqual(len(decoded), 28)

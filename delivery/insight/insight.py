@@ -30,6 +30,8 @@ SERVICES = {'web', 'backend', 'mariadb'}
 # Grafana runs on the server itself; containers reach the server through this name.
 SERVER = 'host.docker.internal'
 GRAFANA_PORT = 3000
+# Read-only database account for LSC; it exists only while configure --lsc-db opens the port for it.
+LSC_DB_USER = 'lsc_reader'
 CA_DAYS = 3650
 # Apple platforms reject server certificates valid for more than 825 days.
 SERVER_DAYS = 825
@@ -54,12 +56,19 @@ SNMP_URL=''
 
 # 가입신청·승인 관리
 SIGNUP_ENABLED=true
-# 승인 시 LSC(OpenLDAP) 동기화. 구축 후 true 로 바꾸고 접속 정보를 채웁니다.
+# 가입 비밀번호 저장 방식. 기본은 {SSHA}(SHA-1)이고, argon2 가 더 강합니다.
+# argon2 는 OpenLDAP 2.5 이상에 argon2 모듈이 로드돼 있어야 로그인됩니다. 바꾼 뒤 가입한 사람부터 적용됩니다.
+#DESK_PASSWORD_SCHEME=argon2
+# 승인 시 LSC(OpenLDAP) 동기화. LSC 구축 후 true 로 바꾸고 아래 네 줄의 # 을 지워 채웁니다.
+# 승인하면 Insight가 LSC 서버에 SSH로 접속해 LSC_SYNC_COMMAND 를 실행합니다.
 LSC_SYNC_ENABLED=false
-#LSC_SSH_HOST=
+# LSC가 이 서버에 있으면 host.docker.internal, 다른 서버면 그 서버의 IP
+#LSC_SSH_HOST=host.docker.internal
 #LSC_SSH_PORT=22
 #LSC_SSH_USER=root
+# 개인키 파일은 runtime/secrets/lsc_sync_key 에 둡니다 (chmod 600). 아래 경로는 그대로 둡니다.
 #LSC_SSH_KEY_PATH=/secrets/lsc_sync_key
+#LSC_SYNC_COMMAND='/usr/local/bin/lsc-sync-now.sh && /usr/local/bin/make_home.sh'
 
 # 자원예약. slurmrestd 주소·계정·JWT 토큰이 있어야 조회/예약이 동작합니다.
 RESOURCE_RESERVATIONS_ENABLED=true
@@ -67,6 +76,8 @@ RESOURCE_RESERVATIONS_ENABLED=true
 #SLURM_REST_API_VERSION=v0.0.44
 #SLURM_REST_USER_NAME=
 #SLURM_REST_USER_TOKEN=
+# 승인한 예약을 만들 Slurm 파티션. sinfo 의 PARTITION 이름 (끝의 * 는 빼고 적습니다).
+#SLURM_RESERVATION_PARTITION=
 # Desk 연동 API 키 (연동할 때만)
 #TD_API_KEY=
 """
@@ -147,6 +158,26 @@ def grafana_upstream(value):
     return f'{address}:{int(port)}'
 
 
+def lsc_db_address(value):
+    """Host address:port where MariaDB is published for LSC; nothing is published without it."""
+    value = str(value or '').strip().lower()
+    if value in ('', 'off', 'none'):
+        return None
+    address, _, port = value.rpartition(':')
+    try:
+        address = str(ipaddress.IPv4Address(address))
+    except ValueError:
+        raise ValueError(f'--lsc-db 는 IPv4:포트 로 적습니다 (예: 127.0.0.1:13306): {value!r}') from None
+    if not port.isdigit() or not 1024 <= int(port) <= 65535:
+        raise ValueError(f'--lsc-db 포트는 1024~65535 입니다: {value!r}')
+    return f'{address}:{int(port)}'
+
+
+def native_hash(password):
+    # MariaDB accepts mysql_native_password hashes, so SQL never carries a DB password in plaintext.
+    return '*' + hashlib.sha1(hashlib.sha1(password.encode()).digest()).hexdigest().upper()
+
+
 def openssl(*args):
     if not shutil.which('openssl'):
         raise ValueError('openssl 명령이 필요합니다 (예: apt install openssl / dnf install openssl)')
@@ -218,9 +249,10 @@ def expires_within(certificate, days):
     return result.returncode != 0
 
 
-def render(folder, manifest, host, domains, admin_hash, port=8443, grafana=None):
+def render(folder, manifest, host, domains, admin_hash, port=8443, grafana=None, lsc_db=None):
     host, domains = site_names(host, domains)
     grafana = grafana_upstream(grafana)
+    lsc_db = lsc_db_address(lsc_db)
     if not 1024 <= port <= 65535:
         raise ValueError('Web port must be between 1024 and 65535')
     folder.mkdir(parents=True, exist_ok=True)
@@ -232,7 +264,9 @@ def render(folder, manifest, host, domains, admin_hash, port=8443, grafana=None)
         credentials = json.loads(secret_file.read_text())
     else:
         credentials = {key: secrets.token_hex(32) for key in ('root', 'db', 'jwt')}
-        private_json(secret_file, credentials)
+    if 'lsc' not in credentials:
+        credentials['lsc'] = secrets.token_hex(24)
+    private_json(secret_file, credentials)
     env = {
         'PRODUCT_PROFILE': 'hpc', 'MONITORING_SCOPE': 'insight',
         'TERMINAL_ENABLED': 'false', 'DEMO_CHAT_ENABLED': 'false',
@@ -246,14 +280,25 @@ def render(folder, manifest, host, domains, admin_hash, port=8443, grafana=None)
     write_private(folder / 'db.env', f"MARIADB_ROOT_PASSWORD={credentials['root']}\n")
     if not (folder / 'site.env').exists():
         write_private(folder / 'site.env', SITE_ENV)
-    # MariaDB accepts mysql_native_password hashes, so no DB user password in the init SQL.
-    db_hash = '*' + hashlib.sha1(hashlib.sha1(credentials['db'].encode()).digest()).hexdigest().upper()
+    db_hash = native_hash(credentials['db'])
     write_public(folder / 'init.sql',
                  "CREATE DATABASE IF NOT EXISTS insight_admin CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"
                  "CREATE DATABASE IF NOT EXISTS desk_users CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"
                  f"CREATE USER IF NOT EXISTS 'insight'@'%' IDENTIFIED BY PASSWORD '{db_hash}';\n"
                  "GRANT ALL ON insight_admin.* TO 'insight'@'%';\nGRANT ALL ON desk_users.* TO 'insight'@'%';\n")
 
+    # LSC: SSH private key for the approval-time sync, and connection details of the read-only DB account.
+    (folder / 'secrets').mkdir(exist_ok=True)
+    (folder / 'secrets').chmod(0o700)
+    if lsc_db:
+        address, _, db_port = lsc_db.rpartition(':')
+        write_private(folder / 'lsc-db.env',
+                      '# LSC가 Insight 가입 DB(desk_users.users)를 읽을 때 쓰는 읽기 전용 계정입니다.\n'
+                      f'LSC_DB_HOST={address}\nLSC_DB_PORT={db_port}\nLSC_DB_NAME=desk_users\n'
+                      f"LSC_DB_USER={LSC_DB_USER}\nLSC_DB_PASSWORD={credentials['lsc']}\n"
+                      f'LSC_DB_JDBC_URL=jdbc:mariadb://{address}:{db_port}/desk_users\n')
+    else:
+        (folder / 'lsc-db.env').unlink(missing_ok=True)
     write_public(folder / 'nginx.conf', (ROOT / 'nginx.conf').read_text().replace('__GRAFANA__', grafana))
 
     prior = json.loads((folder / 'site.json').read_text()) if (folder / 'site.json').exists() else {}
@@ -270,8 +315,12 @@ def render(folder, manifest, host, domains, admin_hash, port=8443, grafana=None)
             command=['--character-set-server=utf8mb4', '--collation-server=utf8mb4_unicode_ci'],
             volumes=['db:/var/lib/mysql', './init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro'],
             healthcheck={'test': ['CMD', 'healthcheck.sh', '--connect', '--innodb_initialized'],
-                         'interval': '5s', 'timeout': '5s', 'retries': 30}),
+                         'interval': '5s', 'timeout': '5s', 'retries': 30},
+            # Published only when LSC needs to read the signup DB, and only on the configured address.
+            **({'ports': [f'{lsc_db}:3306']} if lsc_db else {})),
         'backend': service('backend', env_file=['site.env', 'backend.env'],
+            # LSC sync key (runtime/secrets/lsc_sync_key); an LSC on this server is reached through SERVER.
+            volumes=['./secrets:/secrets:ro'], extra_hosts=[f'{SERVER}:host-gateway'],
             depends_on={'mariadb': {'condition': 'service_healthy'}},
             healthcheck={'test': ['CMD', 'python', '-c',
                 "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=3)"],
@@ -285,6 +334,7 @@ def render(folder, manifest, host, domains, admin_hash, port=8443, grafana=None)
     }
     public_json(folder / 'compose.json', {'name': 'tslurm-insight', 'services': services, 'volumes': {'db': {}}})
     private_json(folder / 'site.json', {'host': host, 'domains': domains, 'port': port, 'grafana': grafana,
+                                        'lsc_db': lsc_db,
                                         'admin_hash': admin_hash})
 
 
@@ -313,7 +363,8 @@ def configure(args):
         # 초기 계정 admin/admin. 해시만 저장하며, 최초 로그인 후 변경해야 한다.
         admin_hash = prior.get('admin_hash') or password_hash('admin')
     render(args.runtime, manifest, host, domains, admin_hash, args.port or prior.get('port', 8443),
-           args.grafana or prior.get('grafana'))
+           args.grafana or prior.get('grafana'),
+           args.lsc_db if args.lsc_db is not None else prior.get('lsc_db'))
     compose(args.runtime, 'config', '--quiet')
     data = site(args.runtime)
     print('설정 생성 완료.')
@@ -322,6 +373,8 @@ def configure(args):
     print(f"  PC에 한 번 신뢰 등록할 CA 인증서: {args.runtime / 'certs/ca/ca.crt'}")
     print(f"  /grafana/ 연결 대상: {data['grafana'].replace(SERVER, '이 서버')}  (Grafana root_url 은 /grafana/ 로 끝나야 함)")
     print(f"  현장 설정: {args.runtime / 'site.env'}")
+    if data.get('lsc_db'):
+        print(f"  LSC용 DB 포트: {data['lsc_db']}  (읽기 전용 계정 접속 정보: {args.runtime / 'lsc-db.env'})")
 
 
 def inspect_image(ref, platform):
@@ -452,6 +505,37 @@ def fetch(folder, path, seconds=120):
             time.sleep(2)
 
 
+def sync_lsc_account(folder):
+    """Create the read-only LSC account while the DB port is opened for it, and remove it otherwise."""
+    account = f"'{LSC_DB_USER}'@'%'"
+    if site(folder).get('lsc_db'):
+        password = native_hash(json.loads((folder / 'credentials.json').read_text())['lsc'])
+        sql = (f"CREATE USER IF NOT EXISTS {account} IDENTIFIED BY PASSWORD '{password}';\n"
+               f"ALTER USER {account} IDENTIFIED BY PASSWORD '{password}';\n"
+               f"GRANT SELECT ON desk_users.* TO {account};\n")
+    else:
+        sql = f'DROP USER IF EXISTS {account};\n'
+    try:
+        compose(folder, 'exec', '-T', 'mariadb', 'sh', '-c', 'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"',
+                input=sql, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.CalledProcessError:
+        raise ValueError('LSC용 DB 계정을 준비하지 못했습니다 (docker compose logs mariadb 확인)') from None
+
+
+def lsc_status(folder):
+    """LSC is optional: report the DB port opened for it and whether the approval-time SSH would connect."""
+    data, lines = site(folder), []
+    if data.get('lsc_db'):
+        lines.append(f"LSC DB: {data['lsc_db']} 에서 읽기 전용 계정({LSC_DB_USER})으로 접속 가능")
+    code = ("from app.services.lsc_sync import check_lsc_connection as check; r = check(); "
+            "print(('꺼짐 - ' if r.skipped else '정상 - ' if r.ok else '주의 - ') + r.detail)")
+    result = subprocess.run(['docker', 'compose', '-f', str(folder / 'compose.json'), 'exec', '-T', 'backend',
+                             'python', '-c', code], capture_output=True, text=True)
+    answer = result.stdout.strip().splitlines()
+    lines.append('LSC SSH: ' + (answer[-1] if result.returncode == 0 and answer else '점검하지 못했습니다'))
+    return lines
+
+
 def grafana_status(folder):
     """Grafana is outside this bundle: report how it answers through /grafana/ instead of failing Insight."""
     data = site(folder)
@@ -479,6 +563,7 @@ def up(args):
     compose(args.runtime, 'config', '--quiet')
     compose(args.runtime, 'up', '-d', '--force-recreate', '--no-build', '--pull', 'never', '--remove-orphans')
     fetch(args.runtime, '/api/v1/health', seconds=240)
+    sync_lsc_account(args.runtime)
     data = site(args.runtime)
     print(f"서비스 기동 완료: https://{([*data['domains'], data['host']])[0]}:{data['port']}  (점검: python3 insight.py check)")
     print(grafana_status(args.runtime))
@@ -494,6 +579,8 @@ def check(args):
         raise ValueError('Unexpected product configuration')
     print('기능:', ', '.join(sorted(features)))
     print(grafana_status(args.runtime))
+    for line in lsc_status(args.runtime):
+        print(line)
     certificate = args.runtime / 'certs/server/server.crt'
     if expires_within(certificate, 0):
         print('주의: 서버 인증서가 만료되었습니다. renew-cert 를 실행하세요.')
@@ -540,6 +627,7 @@ def main():
     c.add_argument('--domain', action='append', help='접속에 쓸 도메인 (여러 번 지정 가능)')
     c.add_argument('--port', type=int)
     c.add_argument('--grafana', help='서버에 올린 Grafana 포트 (기본 3000). 다른 서버면 IPv4:포트')
+    c.add_argument('--lsc-db', help='LSC가 가입 DB를 읽도록 MariaDB를 열 주소 (예: 127.0.0.1:13306). 닫으려면 off')
     c.add_argument('--admin-password-prompt', action='store_true', help='초기 admin 비밀번호를 직접 입력')
     b = sub.add_parser('bundle', help='이미지 빌드·내려받기 후 납품 묶음 생성 (인터넷 필요)')
     b.add_argument('--output', type=Path, required=True)

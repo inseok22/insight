@@ -66,6 +66,45 @@ python3 insight.py renew-cert --install-cron
 - GPU, Server 주소는 기존 Grafana 대시보드(uid `dcgm`, `rYdddlPWk`) 기준으로 미리 채워져 있습니다. uid가 다르면 고칩니다.
 - Network 메뉴는 `SNMP_URL`을 넣으면 나타나고 비우면 사라집니다.
 - 가입·자원예약·LSC 스위치와 slurmrestd 연결도 이 파일에 있습니다.
+- 자원예약 승인은 `SLURM_RESERVATION_PARTITION`에 적은 Slurm 파티션에 예약을 만듭니다. `sinfo`의 PARTITION 이름을 끝의 `*` 없이 적습니다. 비워 두면 `bridge_1`로 보내므로 현장 파티션 이름이 다르면 승인이 실패합니다. 이미 접수된 신청에는 접수 당시 값이 남습니다.
+- 가입 비밀번호는 기본으로 `{SSHA}`(SHA-1)로 저장됩니다. `DESK_PASSWORD_SCHEME=argon2`로 바꾸면 `{ARGON2}`로 저장되며, OpenLDAP 2.5 이상에 `argon2` 모듈이 로드돼 있어야 그 계정으로 로그인됩니다. 바꾸기 전에 가입한 사람의 해시는 그대로입니다.
+
+## 가입신청과 LSC(OpenLDAP) 연동
+
+가입신청 화면은 `https://<서버>:8443/register` 입니다. Desk 로그인 화면의 가입신청 버튼을 `https://<서버>:8443/register?redirect=<Desk 로그인 주소>`로 겁니다. 관리자는 Insight의 "가입신청 관리"에서 승인합니다.
+
+LSC를 붙이면 승인 즉시 OpenLDAP 계정이 만들어집니다. 기본은 꺼져 있고, LSC를 구축한 뒤 아래 순서로 켭니다.
+
+1. **LSC가 가입 DB를 읽게 열기** — LSC가 이 서버에 있으면 `127.0.0.1`, 다른 서버에 있으면 이 서버의 IP로 엽니다.
+
+   ```bash
+   python3 insight.py configure --lsc-db 127.0.0.1:13306
+   python3 insight.py up
+   ```
+
+   읽기 전용 계정(`lsc_reader`, `desk_users` 조회만 가능)이 만들어지고 접속 정보가 `runtime/lsc-db.env`에 적힙니다. 이 값을 LSC 설정(lsc.xml)의 DB 연결에 넣습니다. 닫을 때는 `--lsc-db off`.
+
+2. **LSC가 읽을 내용** — `desk_users.users` 표에서 `approval_status = 'approved'`인 행만 동기화합니다.
+
+   | DB 칼럼 | LDAP 속성 |
+   |---|---|
+   | `username` | `uid` |
+   | `password_hash` | `userPassword` (`{SSHA}...` 값을 그대로) |
+   | `surname` / `given_name` | `sn` / `cn` |
+   | `uid_number` | `uidNumber` (승인 때 10005부터 발급) |
+   | `group_name` | `gidNumber` 로 변환 |
+   | `email` | `mail` |
+   | `gecos` | `gecos` |
+
+3. **승인 때 LSC를 실행할 SSH 키** — Insight가 LSC 서버에 접속할 개인키를 `runtime/secrets/lsc_sync_key`에 두고 `chmod 600` 합니다. 짝이 되는 공개키는 LSC 서버 계정의 `authorized_keys`에 넣습니다.
+
+4. **켜기** — `runtime/site.env`에서 `LSC_SYNC_ENABLED=true`로 바꾸고 `LSC_SSH_HOST`, `LSC_SSH_PORT`, `LSC_SSH_USER`, `LSC_SSH_KEY_PATH`의 `#`을 지워 채운 뒤 `python3 insight.py up`.
+
+5. **확인** — `python3 insight.py check`의 `LSC SSH:` 줄이 `정상`이면 접속이 되는 것입니다. 이 점검은 접속만 확인하고 동기화 스크립트는 실행하지 않습니다.
+
+- 승인 때 실행되는 명령은 LSC 서버의 `/usr/local/bin/lsc-sync-now.sh && /usr/local/bin/make_home.sh` 입니다. 다르면 `LSC_SYNC_COMMAND`로 바꿉니다.
+- 동기화가 실패해도 승인은 유지되고, 승인 화면에 실패 사유가 표시됩니다.
+- 이미 LDAP에 있는 계정의 `uidNumber`가 10005 이상이면 새로 발급되는 번호와 겹칠 수 있으니 먼저 확인합니다.
 
 ## Grafana 화면이 안 나올 때
 
