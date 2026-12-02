@@ -103,7 +103,10 @@ export default function UserManagementPage() {
   }, [loadList]);
 
   const openUser = (user: UserRow) => {
-    // 폼은 서랍이 열릴 때 새로 만들어지며 initialValues 로 채워진다.
+    // 폼 객체는 서랍을 닫아도 앞 사람의 입력값을 쥐고 있고, 그 값이 initialValues 보다 우선한다.
+    // 그대로 두면 다른 사용자를 열었을 때 앞 사람의 이름·이메일이 보이고 저장하면 덮어쓰게 된다.
+    profileForm.setFieldsValue(profileValues(user));
+    passwordForm.resetFields();
     setSelected(user);
   };
 

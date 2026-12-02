@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
@@ -11,6 +11,7 @@ from app.dependencies.features import require_feature
 from app.schemas.auth import AuthenticatedUserResponse, LoginRequest, RegisterRequest, TokenResponse
 from app.schemas.user import UserCreate, UserRead
 from app.services.auth_service import build_token_response
+from app.services.mail_service import send_mail, signup_received_mail
 from app.services.admin_service import authenticate_admin
 from app.services.user_service import create_user
 
@@ -46,7 +47,7 @@ def issue_token(form_data: Annotated[OAuth2PasswordRequestForm, Depends()], db: 
 # 공개 가입신청 API: signup 기능이 꺼진 납품 구성에서는 404로 응답한다.
 @register_router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED,
              dependencies=[Depends(require_feature("signup", hidden=True))])
-def register(payload: RegisterRequest, db: UserDbDep) -> UserRead:
+def register(payload: RegisterRequest, db: UserDbDep, background: BackgroundTasks) -> UserRead:
     user_data = UserCreate(
         username=payload.username,
         password=payload.password,
@@ -61,6 +62,8 @@ def register(payload: RegisterRequest, db: UserDbDep) -> UserRead:
         user = create_user(db, user_data)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    # 접수 확인 메일은 응답을 보낸 뒤에 보낸다. 실패해도 신청은 그대로 접수된다.
+    background.add_task(send_mail, user.email, *signup_received_mail(username=user.username, full_name=user.full_name))
     return user
 
 

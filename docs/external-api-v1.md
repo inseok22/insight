@@ -249,10 +249,11 @@ HTTP `200`
 
 ### 4.3 결과 메일 (`notificationEmail`, `notificationStatus`)
 
-Insight는 아래 세 경우에 `notificationEmail`로 결과 메일을 보냅니다.
+Insight는 아래 경우에 `notificationEmail`로 메일을 보냅니다.
 
 | 경우 | 메일 내용 |
 |---|---|
+| 요청이 접수됨(`PENDING_APPROVAL`) | 접수 확인: 제목, 신청 자원, 기간 |
 | 승인되어 Slurm 예약이 만들어짐 | 예약 이름, 파티션, 기간 |
 | 거절됨 | 거절 사유 |
 | 만들어진 예약이 삭제(회수)됨 | 삭제 사유, 강제 종료된 작업 수 |
@@ -264,7 +265,8 @@ Insight는 아래 세 경우에 `notificationEmail`로 결과 메일을 보냅�
 | `FAILED` | 발송 실패. 예약 처리 자체는 그대로 유효합니다. 관리자가 다시 보낼 수 있습니다. |
 | `SKIPPED` | 이 Insight에 메일 발송이 꺼져 있거나 주소가 없어 보내지 않음. |
 
-- `notificationStatus`는 가장 최근 결과 메일의 발송 결과입니다.
+- `notificationStatus`는 가장 최근 결과 메일(승인·거절·삭제)의 발송 결과입니다. 접수 확인 메일은 이 값에 반영되지 않습니다.
+- 접수 확인 메일은 검증 오류가 있는 요청(`VALIDATION_FAILED`)과 중복 접수에는 보내지 않습니다.
 - `SENT`는 메일 서버가 받아 줬다는 뜻이며, 수신함 도착까지 보장하지는 않습니다.
 - 메일 수신 여부와 관계없이, 처리 결과의 기준은 조회 API의 `status`입니다.
 
@@ -303,4 +305,4 @@ Insight는 아래 세 경우에 `notificationEmail`로 결과 메일을 보냅�
 | 날짜 | 내용 |
 |---|---|
 | 2026-12-01 | v1 최초 제공(접수, 단건·목록 조회). |
-| 2026-12-02 | `notificationEmail` 필수화(없으면 `400`), 조회 응답에 `notificationEmail`·`notificationStatus` 추가, 상태 `CANCELLED`와 `cancellationReason`·`cancelledAt` 추가. |
+| 2026-12-02 | 접수 확인 메일 추가. `notificationEmail` 필수화(없으면 `400`), 조회 응답에 `notificationEmail`·`notificationStatus` 추가, 상태 `CANCELLED`와 `cancellationReason`·`cancelledAt` 추가. |

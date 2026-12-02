@@ -21,7 +21,7 @@ from app.schemas.resource_reservation import (
 )
 from app.services.mail_service import (
     MailResult, mail_result_sentence, reservation_approved_mail, reservation_cancelled_mail,
-    reservation_rejected_mail, send_mail, valid_mail_address,
+    reservation_received_mail, reservation_rejected_mail, send_mail, valid_mail_address,
 )
 from app.services.slurm_service import (
     cancel_slurm_job,
@@ -86,6 +86,27 @@ def receive_resource_reservation_request(
         raise
     db.refresh(request)
     return ReservationCreateResult(request=request, duplicated=False)
+
+
+def reservation_received_notice(result: ReservationCreateResult) -> tuple[str, str, str] | None:
+    """새로 접수된 요청의 접수 확인 메일 (받는 주소, 제목, 본문). 보낼 일이 없으면 None.
+
+    중복 접수와 검증 오류가 있는 요청에는 보내지 않는다. 접수 메일의 발송 결과는 notification_status 에
+    남기지 않는다. 그 값은 승인·반려·취소 결과 메일의 것이다.
+    """
+    request = result.request
+    if result.duplicated or request.status != STATUS_PENDING_APPROVAL or not request.notification_email:
+        return None
+    if request.partition_type == "GPU":
+        resource = f"GPU 노드 {request.requested_gpu_nodes}대" if request.requested_gpu_nodes else None
+    else:
+        parts = [f"CPU {request.requested_cpu_cores}코어" if request.requested_cpu_cores else None,
+                 f"메모리 {request.requested_memory_gb}GB" if request.requested_memory_gb else None]
+        resource = ", ".join(part for part in parts if part) or None
+    subject, body = reservation_received_mail(
+        title=request.title or "", username=request.requester_username or "", resource=resource,
+        start_at=_mail_time(request.start_at), end_at=_mail_time(request.end_at))
+    return request.notification_email, subject, body
 
 
 def _with_source_hint(payload: object, source_hint: str | None) -> object:

@@ -16,6 +16,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.api.admin import resource
+from app.api.external import td as external_td, v1 as external_v1
 from app.api.router import api_router
 from app.core.config import Settings
 from app.core.security import hash_password
@@ -29,6 +30,17 @@ from app.services.mail_service import MailResult
 from app.services.slurm_service import SlurmReservationResult
 
 SMTP_PASSWORD = "test-only-smtp-Password1!"
+PORTAL_KEY = "test-only-portal-key-000000000000"
+DESK_KEY = "test-only-legacy-td-key"
+SIGNUP_PASSWORD = "test-only-signup-Password1!"
+PORTAL_URL = "/api/external/v1/resource-reservation-requests"
+DESK_URL = "/api/external/td/resource-reservation-requests"
+
+
+def reservation_body(**changes):
+    return {"externalTicketId": "AX-7", "requesterUsername": "tester02", "notificationEmail": "tester02@example.test",
+            "title": "추론 예약", "partitionLabel": "GPU", "requestedGpuNodes": 2,
+            "schedule": {"year": 2027, "month": 1, "day": 5, "hour": 9, "minute": 0, "durationText": "4h"}, **changes}
 
 
 class FakeSmtpHandler(socketserver.StreamRequestHandler):
@@ -101,6 +113,8 @@ class ResultMailTest(unittest.TestCase):
         app = FastAPI()
         app.include_router(api_router, prefix="/api/v1")
         app.include_router(resource.router, prefix="/api")
+        app.include_router(external_v1.router, prefix="/api")
+        app.include_router(external_td.router, prefix="/api")
         app.dependency_overrides[get_user_db] = database
         app.dependency_overrides[get_admin_db] = database
         app.dependency_overrides[get_current_admin_user] = lambda: SimpleNamespace(username="operator")
@@ -114,11 +128,13 @@ class ResultMailTest(unittest.TestCase):
 
     def use(self, **overrides):
         values = dict(monitoring_scope="insight", signup_enabled=True, SMTP_HOST="127.0.0.1",
+                      EXTERNAL_API_KEYS=f"axportal={PORTAL_KEY}", TD_API_KEY=DESK_KEY,
                       SMTP_PORT=self.smtp.server_address[1], SMTP_SECURITY="none",
                       MAIL_FROM="insight@example.test", DESK_LOGIN_URL="https://desk.example.test/login")
         self.settings = Settings(_env_file=None, **{**values, **overrides})
         for target in ("app.services.mail_service.get_settings", "app.dependencies.features.get_settings",
-                       "app.core.security.get_settings"):
+                       "app.core.security.get_settings", "app.api.external.v1.get_settings",
+                       "app.api.external.td.get_settings", "app.services.resource_reservation_service.get_settings"):
             self.patch(target, return_value=self.settings)
 
     def reservation(self):
@@ -277,6 +293,66 @@ class ResultMailTest(unittest.TestCase):
             message = self.client.patch(f"/api/v1/users/{user_id}/approval", json=body).json()["message"]
             self.assertIn("보내지 않았습니다", message)
         self.assertEqual(self.smtp.messages, [])
+
+
+    def signup(self, **changes):
+        return self.client.post("/api/v1/auth/register", json={
+            "username": "newuser01", "password": SIGNUP_PASSWORD, "surname": "신", "given_name": "규",
+            "email": "newuser01@example.test", "phone": "010-5555-6666", **changes})
+
+    def test_signup_is_acknowledged_by_mail_without_the_password_or_phone(self):
+        self.assertEqual(self.signup().status_code, 201)
+        subject, to, body = text_of(self.smtp.messages[0])
+        self.assertIn("가입 신청이 접수", subject)
+        self.assertEqual(to, "newuser01@example.test")
+        self.assertIn("newuser01", body)
+        self.assertIn("승인 후", body)
+        for hidden in (SIGNUP_PASSWORD, "{SSHA}", "010-5555-6666"):
+            self.assertNotIn(hidden, body)
+        # 이미 있는 아이디로 온 신청은 거절되고 메일도 가지 않는다.
+        self.assertEqual(self.signup().status_code, 409)
+        self.assertEqual(len(self.smtp.messages), 1)
+
+    def test_signup_is_accepted_even_when_the_mail_server_is_down(self):
+        self.use(MAIL_ENABLED=True, SMTP_PORT=1)
+        with self.assertLogs("app.services.mail_service", "ERROR"):
+            self.assertEqual(self.signup().status_code, 201)
+        self.use(MAIL_ENABLED=False)
+        self.assertEqual(self.signup(username="newuser02").status_code, 201)
+        self.assertEqual(self.smtp.messages, [])
+
+    def test_reservation_request_is_acknowledged_once_on_both_paths(self):
+        for url, headers, ticket in ((PORTAL_URL, {"X-API-Key": PORTAL_KEY}, "AX-7"),
+                                     (DESK_URL, {"X-TD-API-KEY": DESK_KEY}, "DESK-2027-AAAAAA")):
+            with self.subTest(url=url):
+                self.smtp.messages.clear()
+                body = reservation_body(externalTicketId=ticket, sourceSystem="TD")
+                created = self.client.post(url, headers=headers, json=body)
+                self.assertEqual((created.status_code, created.json()["status"]), (200, "PENDING_APPROVAL"), created.text)
+                subject, to, text = text_of(self.smtp.messages[0])
+                self.assertIn("자원 예약 신청이 접수", subject)
+                self.assertEqual(to, "tester02@example.test")
+                for shown in ("tester02", "추론 예약", "GPU 노드 2대", "2027-01-05 09:00", "2027-01-05 13:00", "확정된 것은 아닙니다"):
+                    self.assertIn(shown, text)
+                # 같은 요청을 다시 보내면 새로 접수되지 않으므로 메일도 다시 가지 않는다.
+                self.assertTrue(self.client.post(url, headers=headers, json=body).json()["duplicated"])
+                self.assertEqual(len(self.smtp.messages), 1)
+                with Session(self.engine) as db:
+                    row = db.get(ResourceReservationRequest, int(created.json()["requestId"]))
+                    # 접수 메일은 결과 메일의 발송 기록을 건드리지 않는다.
+                    self.assertEqual((row.notification_status, row.notification_error), (None, None))
+
+    def test_reservation_request_with_errors_or_no_mail_server_gets_no_acknowledgement(self):
+        headers = {"X-API-Key": PORTAL_KEY}
+        broken = self.client.post(PORTAL_URL, headers=headers, json=reservation_body(partitionLabel="unknown"))
+        self.assertEqual(broken.json()["status"], "VALIDATION_FAILED")
+        self.assertEqual(self.client.post(PORTAL_URL, headers=headers,
+                                          json=reservation_body(notificationEmail="")).status_code, 400)
+        self.assertEqual(self.smtp.messages, [])
+        self.use(MAIL_ENABLED=True, SMTP_PORT=1)
+        with self.assertLogs("app.services.mail_service", "ERROR"):
+            accepted = self.client.post(PORTAL_URL, headers=headers, json=reservation_body(externalTicketId="AX-8"))
+        self.assertEqual((accepted.status_code, accepted.json()["status"]), (200, "PENDING_APPROVAL"))
 
 
 if __name__ == "__main__":

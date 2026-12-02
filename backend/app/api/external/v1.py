@@ -6,13 +6,13 @@ from json import JSONDecodeError
 from secrets import compare_digest
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.session import get_admin_db
 from app.dependencies.features import require_feature
-from app.services.mail_service import valid_mail_address
+from app.services.mail_service import send_mail, valid_mail_address
 from app.schemas.resource_reservation import (
     ExternalReservationStatusListResponse,
     ExternalReservationStatusResponse,
@@ -23,6 +23,7 @@ from app.services.resource_reservation_service import (
     get_external_reservation_status,
     list_external_reservation_statuses,
     receive_resource_reservation_request,
+    reservation_received_notice,
 )
 
 router = APIRouter(prefix="/external/v1", tags=["external-v1"],
@@ -60,7 +61,8 @@ ClientDep = Annotated[str, Depends(authenticate_client)]
 
 @router.post("/resource-reservation-requests", response_model=TdResourceReservationResponse,
              response_model_exclude_none=True)
-async def create_reservation_request(request: Request, client: ClientDep, db: AdminDbDep) -> TdResourceReservationResponse:
+async def create_reservation_request(request: Request, client: ClientDep, db: AdminDbDep,
+                                     background: BackgroundTasks) -> TdResourceReservationResponse:
     try:
         payload = await request.json()
     except (JSONDecodeError, ValueError) as exc:
@@ -81,6 +83,9 @@ async def create_reservation_request(request: Request, client: ClientDep, db: Ad
 
     result = receive_resource_reservation_request(db, payload)
     saved = result.request
+    # 접수 확인 메일은 응답을 보낸 뒤에 보낸다. 메일 서버가 느리거나 실패해도 접수에는 영향이 없다.
+    if notice := reservation_received_notice(result):
+        background.add_task(send_mail, *notice)
     if result.duplicated:
         message = "이미 접수된 예약 요청입니다."
     elif saved.validation_status == VALIDATION_ERROR:

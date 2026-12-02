@@ -1,4 +1,4 @@
-"""승인·반려 결과 메일. 표준 라이브러리 smtplib 만 써서 폐쇄망 번들에 의존성을 더하지 않는다.
+"""접수 확인 메일과 승인·반려 결과 메일. 표준 라이브러리 smtplib 만 써서 폐쇄망 번들에 의존성을 더하지 않는다.
 
 발송은 업무 처리(승인·반려)와 분리돼 있어, 실패해도 처리는 유지하고 결과만 돌려준다.
 """
@@ -139,6 +139,30 @@ def reservation_cancelled_mail(*, title: str, username: str, reservation_name: s
         f"이 예약으로 제출된 작업 {terminated_jobs}개가 함께 종료되었습니다." if terminated_jobs else None,
         "",
         "이 예약 이름으로는 더 이상 작업을 제출할 수 없습니다. 필요하면 다시 신청해 주세요.",
+    )
+
+
+def reservation_received_mail(*, title: str, username: str, resource: str | None, start_at: str | None,
+                              end_at: str | None) -> tuple[str, str]:
+    return _subject("자원 예약 신청이 접수되었습니다"), _lines(
+        f"{username} 님의 자원 예약 신청이 접수되었습니다.",
+        "",
+        f"신청 제목: {title}",
+        f"신청 자원: {resource}" if resource else None,
+        f"시작: {start_at}" if start_at else None,
+        f"종료: {end_at}" if end_at else None,
+        "",
+        "관리자 검토 후 승인 또는 반려 결과를 이 주소로 다시 안내합니다. 아직 예약이 확정된 것은 아닙니다.",
+    )
+
+
+def signup_received_mail(*, username: str, full_name: str | None) -> tuple[str, str]:
+    return _subject("가입 신청이 접수되었습니다"), _lines(
+        f"{full_name or username} 님의 가입 신청이 접수되었습니다.",
+        "",
+        f"신청 아이디: {username}",
+        "",
+        "관리자 승인 후 로그인할 수 있으며, 결과는 이 주소로 다시 안내합니다.",
     )
 
 
