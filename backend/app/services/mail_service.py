@@ -177,6 +177,17 @@ def signup_approved_mail(*, username: str, full_name: str | None) -> tuple[str, 
     )
 
 
+def account_deleted_mail(*, username: str, full_name: str | None, reason: str | None) -> tuple[str, str]:
+    return _subject("계정이 삭제되었습니다"), _lines(
+        f"{full_name or username} 님의 계정이 관리자에 의해 삭제되었습니다.",
+        "",
+        f"아이디: {username}",
+        f"삭제 사유: {reason}" if reason else None,
+        "",
+        "이 아이디로는 더 이상 로그인하거나 작업을 제출할 수 없습니다.",
+    )
+
+
 def signup_rejected_mail(*, username: str, full_name: str | None, reason: str | None) -> tuple[str, str]:
     return _subject("가입 신청이 반려되었습니다"), _lines(
         f"{full_name or username} 님의 가입 신청이 반려되었습니다.",

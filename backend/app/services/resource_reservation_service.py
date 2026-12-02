@@ -88,6 +88,24 @@ def receive_resource_reservation_request(
     return ReservationCreateResult(request=request, duplicated=False)
 
 
+def count_open_reservation_requests(db: Session, username: str) -> int:
+    """그 사용자의 요청 중 아직 정리되지 않은 것의 수: 승인 대기, 처리 중, 생성 실패, 끝나지 않은 예약."""
+    now = datetime.now(timezone.utc)
+    rows = db.execute(select(ResourceReservationRequest).where(
+        ResourceReservationRequest.requester_username == username,
+        ResourceReservationRequest.status.in_(
+            [STATUS_PENDING_APPROVAL, STATUS_APPLYING_TO_SLURM, STATUS_SLURM_APPLY_FAILED, STATUS_SLURM_RESERVED]),
+    )).scalars().all()
+    count = 0
+    for row in rows:
+        end_at = row.end_at
+        if end_at is not None and end_at.tzinfo is None:
+            end_at = end_at.replace(tzinfo=KST)
+        if row.status != STATUS_SLURM_RESERVED or end_at is None or end_at > now:
+            count += 1
+    return count
+
+
 def reservation_received_notice(result: ReservationCreateResult) -> tuple[str, str, str] | None:
     """새로 접수된 요청의 접수 확인 메일 (받는 주소, 제목, 본문). 보낼 일이 없으면 None.
 

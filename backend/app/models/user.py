@@ -11,6 +11,8 @@ class ApprovalStatus(str, Enum):
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
+    # 승인됐다가 관리자가 삭제한 계정. 행을 남겨 uidNumber 와 아이디가 다른 사람에게 다시 쓰이지 않게 한다.
+    DELETED = "deleted"
 
 
 class User(UserBase):
@@ -44,6 +46,9 @@ class User(UserBase):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reviewed_by: Mapped[str | None] = mapped_column(String(50), nullable=True)
     rejection_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_by: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    deletion_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

@@ -163,15 +163,20 @@ def _call_slurm(method: str, path: str) -> SlurmCallResult:
     return SlurmCallResult(success=True, data=data)
 
 
-def list_active_slurm_jobs_in_reservation(reservation_name: str) -> SlurmJobListResult:
-    """그 예약 이름으로 제출돼 아직 끝나지 않은 작업(실행·대기)의 번호를 돌려준다."""
+def slurm_rest_configured() -> bool:
+    """slurmrestd 접속 계정이 설정돼 있는지. 없으면 작업을 조회할 수단이 없다."""
+    settings = get_settings()
+    return bool(settings.slurm_rest_user_name and settings.slurm_rest_user_token)
+
+
+def _list_active_slurm_jobs(field: str, value: str) -> SlurmJobListResult:
     result = _call_slurm("GET", "jobs/")
     if not result.success:
         return SlurmJobListResult(success=False, job_ids=[], error=result.error)
     jobs = result.data.get("jobs", []) if isinstance(result.data, dict) else []
     job_ids: list[int] = []
     for job in jobs if isinstance(jobs, list) else []:
-        if not isinstance(job, dict) or job.get("resv_name") != reservation_name:
+        if not isinstance(job, dict) or job.get(field) != value:
             continue
         state = job.get("job_state")
         states = {str(item) for item in state} if isinstance(state, list) else {str(state)}
@@ -179,6 +184,16 @@ def list_active_slurm_jobs_in_reservation(reservation_name: str) -> SlurmJobList
         if isinstance(job_id, int) and not states & FINISHED_JOB_STATES:
             job_ids.append(job_id)
     return SlurmJobListResult(success=True, job_ids=job_ids)
+
+
+def list_active_slurm_jobs_in_reservation(reservation_name: str) -> SlurmJobListResult:
+    """그 예약 이름으로 제출돼 아직 끝나지 않은 작업(실행·대기)의 번호를 돌려준다."""
+    return _list_active_slurm_jobs("resv_name", reservation_name)
+
+
+def list_active_slurm_jobs_of_user(username: str) -> SlurmJobListResult:
+    """그 사용자가 제출해 아직 끝나지 않은 작업(실행·대기)의 번호를 돌려준다."""
+    return _list_active_slurm_jobs("user_name", username)
 
 
 def cancel_slurm_job(job_id: int) -> SlurmCallResult:

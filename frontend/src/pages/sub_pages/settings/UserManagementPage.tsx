@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { clearAuthStorage } from '../../../utils/auth';
 import { PHONE_MESSAGE, PHONE_PATTERN, formatPhone } from '../../../utils/phone';
 import { formatKstDateTime } from '../../../utils/time';
+import UserDeleteModal from './UserDeleteModal';
 
 type UserRow = {
   id: number;
@@ -61,6 +62,7 @@ export default function UserManagementPage() {
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [rows, setRows] = useState<UserRow[]>([]);
   const [selected, setSelected] = useState<UserRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   // 성공하면 응답 본문을, 실패하면 오류를 화면에 알리고 null 을 돌려준다.
   const request = useCallback(async (path: string, fallback: string, init?: RequestInit) => {
@@ -110,7 +112,10 @@ export default function UserManagementPage() {
     setSelected(user);
   };
 
-  const closeDrawer = () => setSelected(null);
+  const closeDrawer = () => {
+    setDeleting(false);
+    setSelected(null);
+  };
 
   // 변경 응답은 LSC 동기화 결과까지 문장으로 담고 있어 그대로 보여 준다.
   const showResult = (text: string) => {
@@ -280,7 +285,34 @@ export default function UserManagementPage() {
           </Form.Item>
           <Button type="primary" danger htmlType="submit" loading={passwordSaving}>비밀번호 변경</Button>
         </Form>
+
+        <Divider orientation="left">계정 삭제</Divider>
+        <Typography.Paragraph type="secondary">
+          Desk 로그인 계정을 지웁니다. 정리되지 않은 자원 예약이 있으면 삭제할 수 없습니다.
+        </Typography.Paragraph>
+        <Button danger onClick={() => setDeleting(true)}>계정 삭제</Button>
       </Drawer>
+
+      {selected && deleting ? (
+        <UserDeleteModal
+          key={selected.id}
+          target={{
+            id: selected.id, username: selected.username,
+            fullName: selected.full_name || '', uidNumber: selected.uid_number,
+          }}
+          onClose={() => setDeleting(false)}
+          onUnauthorized={() => {
+            clearAuthStorage();
+            navigate('/login', { replace: true });
+          }}
+          onDone={(text) => {
+            if (text.includes('실패')) void messageApi.warning(text, 10);
+            else void messageApi.success(text, 8);
+            setSelected(null);
+            void loadList(searchText);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

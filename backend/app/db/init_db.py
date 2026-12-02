@@ -27,6 +27,7 @@ def init_db() -> None:
     ensure_resource_reservation_schema()
     ensure_user_gecos_column()
     ensure_user_phone_column()
+    ensure_user_deletion_schema()
     with AdminSessionLocal() as db:  # type: Session
         ensure_initial_admin(db)
 
@@ -61,6 +62,31 @@ def ensure_user_phone_column() -> None:
         connection.execute(text("ALTER TABLE users ADD COLUMN phone VARCHAR(20)"))
         connection.execute(text("UPDATE users SET phone = :phone WHERE phone IS NULL"),
                            {"phone": LEGACY_USER_PHONE})
+
+
+USER_DELETION_COLUMNS = (("deleted_at", "DATETIME"), ("deleted_by", "VARCHAR(50)"), ("deletion_reason", "VARCHAR(500)"))
+
+
+def ensure_user_deletion_schema() -> None:
+    """계정 삭제 기록용 열을 더하고, MariaDB 의 승인 상태 ENUM 에 'deleted' 를 넣는다."""
+    inspector = inspect(user_engine)
+    if "users" not in inspector.get_table_names():
+        return
+
+    columns = {column["name"]: column for column in inspector.get_columns("users")}
+    missing = [(name, kind) for name, kind in USER_DELETION_COLUMNS if name not in columns]
+    # SQLite 등은 상태를 글자 열로 두어 고칠 것이 없다. ENUM 인 DB 에서만 허용 값을 늘린다.
+    allowed = getattr(columns["approval_status"]["type"], "enums", None) if "approval_status" in columns else None
+    widen = user_engine.dialect.name in {"mysql", "mariadb"} and allowed is not None and "deleted" not in allowed
+    if not missing and not widen:
+        return
+
+    with user_engine.begin() as connection:
+        for name, kind in missing:
+            connection.execute(text(f"ALTER TABLE users ADD COLUMN {name} {kind}"))
+        if widen:
+            connection.execute(text("ALTER TABLE users MODIFY COLUMN approval_status "
+                                    "ENUM('pending','approved','rejected','deleted') NOT NULL"))
 
 
 def ensure_resource_reservation_schema() -> None:

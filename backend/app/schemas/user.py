@@ -82,8 +82,11 @@ class UserAdminRead(UserRead):
     reviewed_at: datetime | None = None
     reviewed_by: str | None = None
     rejection_reason: str | None = None
+    deleted_at: datetime | None = None
+    deleted_by: str | None = None
+    deletion_reason: str | None = None
 
-    @field_serializer("reviewed_at")
+    @field_serializer("reviewed_at", "deleted_at")
     def serialize_reviewed_at(self, value: datetime | None) -> str | None:
         return to_kst_iso_system(value)
 
@@ -100,6 +103,29 @@ class UserApprovalPatch(BaseModel):
             # 반려 메일 본문에 들어가므로 앞뒤 공백을 떼고, 빈 값은 사유 없음으로 본다.
             self.rejection_reason = self.rejection_reason.strip() or None
         return self
+
+
+class UserDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(max_length=500)
+    # 끝나지 않은 작업이 있을 때, 그 수를 확인한 관리자가 강제 종료까지 승인했는지.
+    terminate_jobs: bool = False
+
+    @field_validator("reason")
+    @classmethod
+    def reason_required(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("삭제 사유를 입력해 주세요.")
+        return value
+
+
+class UserDeleteResponse(BaseModel):
+    success: bool
+    message: str
+    # 삭제를 멈추고 확인을 구할 때만 채운다: 끝나지 않은 작업 수.
+    active_job_count: int | None = None
 
 
 class UserProfilePatch(BaseModel):

@@ -6,17 +6,22 @@ from sqlalchemy.orm import Session
 
 from app.api.validation import fixed_validation_message_route
 from app.db.session import get_user_db
-from app.dependencies.auth import AdminUserDep
+from app.dependencies.auth import AdminDbDep, AdminUserDep
 from app.dependencies.features import require_feature
 from app.models.user import ApprovalStatus
 from app.schemas.auth import MessageResponse
 from app.schemas.user import (
-    UserAdminRead, UserApprovalPatch, UserCreate, UserPasswordChange, UserProfilePatch, UserRead,
+    UserAdminRead, UserApprovalPatch, UserCreate, UserDeleteRequest, UserDeleteResponse, UserPasswordChange,
+    UserProfilePatch, UserRead,
 )
 from app.services.lsc_sync import run_lsc_sync
-from app.services.mail_service import mail_result_sentence, send_mail, signup_approved_mail, signup_rejected_mail
+from app.services.mail_service import (
+    account_deleted_mail, mail_result_sentence, send_mail, signup_approved_mail, signup_rejected_mail,
+)
+from app.services.resource_reservation_service import count_open_reservation_requests
+from app.services.slurm_service import cancel_slurm_job, list_active_slurm_jobs_of_user, slurm_rest_configured
 from app.services.user_service import (
-    LDAP_PROFILE_FIELDS, approve_user, change_user_password, create_user, get_user_by_id, list_users,
+    LDAP_PROFILE_FIELDS, approve_user, change_user_password, create_user, delete_user, get_user_by_id, list_users,
     reject_user, update_user_profile,
 )
 
@@ -129,6 +134,65 @@ def put_user_password(user_id: int, payload: UserPasswordChange, current_admin: 
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     logger.info("Desk 사용자 비밀번호 변경: user_id=%s 처리자=%s", user_id, current_admin.username)
     return _with_sync_result("비밀번호가 변경되었습니다.")
+
+
+@router.post("/{user_id}/delete", response_model=UserDeleteResponse)
+def delete_user_account(user_id: int, payload: UserDeleteRequest, current_admin: AdminUserDep, db: UserDbDep,
+                        admin_db: AdminDbDep) -> UserDeleteResponse:
+    """승인된 계정을 삭제한다. 정리되지 않은 예약이 있으면 거부하고, 끝나지 않은 작업은 확인을 받은 뒤 종료한다."""
+    user = get_user_by_id(db, user_id)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="사용자를 찾을 수 없습니다.")
+    if user.approval_status != ApprovalStatus.APPROVED:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="승인된 사용자만 삭제할 수 있습니다.")
+    username = user.username
+
+    open_requests = count_open_reservation_requests(admin_db, username)
+    if open_requests:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"이 사용자의 자원 예약 {open_requests}건이 아직 정리되지 않았습니다. "
+                   "자원 예약 화면에서 예약을 삭제하거나 신청을 거절한 뒤 다시 시도해 주세요.")
+
+    # 작업이 도는 중에 계정이 사라지면 그 작업이 깨질 수 있어, 확인하지 못한 채로는 지우지 않는다.
+    terminated = 0
+    jobs_checked = slurm_rest_configured()
+    if jobs_checked:
+        jobs = list_active_slurm_jobs_of_user(username)
+        if not jobs.success:
+            logger.error("Desk 계정 삭제 중단: user=%s 작업 조회 실패 (%s)", username, jobs.error)
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                                detail="Slurm에서 이 사용자의 작업을 확인하지 못해 삭제하지 않았습니다. Slurm 연결을 확인해 주세요.")
+        if jobs.job_ids and not payload.terminate_jobs:
+            return UserDeleteResponse(
+                success=False, active_job_count=len(jobs.job_ids),
+                message=f"이 사용자의 작업 {len(jobs.job_ids)}개가 아직 끝나지 않았습니다.")
+        for job_id in jobs.job_ids:
+            cancelled = cancel_slurm_job(job_id)
+            if not cancelled.success:
+                logger.error("Desk 계정 삭제 중단: user=%s 작업 %s 종료 실패 (%s)", username, job_id, cancelled.error)
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"작업 {job_id}을(를) 종료하지 못해 계정을 삭제하지 않았습니다. (종료한 작업 {terminated}개)")
+            terminated += 1
+
+    try:
+        user = delete_user(db, user_id=user_id, deleted_by=current_admin.username, reason=payload.reason)
+    except (LookupError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    logger.info("Desk 계정 삭제: user=%s uid=%s 종료한 작업=%s 처리자=%s", username, user.uid_number, terminated,
+                current_admin.username)
+
+    done = "계정이 삭제되었습니다."
+    if terminated:
+        done += f" 작업 {terminated}개를 종료했습니다."
+    elif not jobs_checked:
+        done += " Slurm 연동이 설정되지 않아 실행 중인 작업은 확인하지 않았습니다."
+    result = _with_sync_result(done)
+    mail = send_mail(user.email, *account_deleted_mail(username=username, full_name=user.full_name, reason=payload.reason))
+    return UserDeleteResponse(
+        success=True,
+        message=f"{result.message} {mail_result_sentence(mail)} 홈 폴더는 지워지지 않으니 필요하면 직접 삭제해 주세요.")
 
 
 router.include_router(password_router)
