@@ -111,8 +111,15 @@ class ExternalApiTest(unittest.TestCase):
                   admin_memo="내부 메모", slurm_error="slurmrestd 500 internal", slurm_payload_json={"name": "ax-1"})
         failed = self.client.get(f"{URL}/{request_id}", headers=self.portal)
         self.assertIsNone(failed.json()["slurmReservationName"])
-        for hidden in ("내부 메모", "operator", "slurmrestd", "user2@example.test", "adminMemo", "slurmError"):
+        for hidden in ("내부 메모", "operator", "slurmrestd", "adminMemo", "slurmError", "notificationError"):
             self.assertNotIn(hidden, failed.text)
+        # 결과를 받을 주소와 메일 발송 결과는 알려 주되, SMTP 오류 원문은 내보내지 않는다.
+        self.assertEqual((failed.json()["notificationEmail"], failed.json()["notificationStatus"]),
+                         ("user2@example.test", None))
+        self.edit(request_id, notification_status="FAILED", notification_error="smtp 535 auth failed")
+        mailed = self.client.get(f"{URL}/{request_id}", headers=self.portal)
+        self.assertEqual(mailed.json()["notificationStatus"], "FAILED")
+        self.assertNotIn("535", mailed.text)
         self.edit(request_id, status="SLURM_RESERVED")
         self.assertEqual(self.client.get(f"{URL}/{request_id}", headers=self.portal).json()["slurmReservationName"], "ax-1")
         self.edit(request_id, status="REJECTED", rejection_reason="기간이 겹칩니다")
@@ -151,6 +158,35 @@ class ExternalApiTest(unittest.TestCase):
             self.assertIn(self.client.get(URL, headers={"X-API-Key": token}).status_code, (401, 403))
         self.use(EXTERNAL_API_KEYS=f"axportal={PORTAL_KEY}", resource_reservations_enabled=False)
         self.assertEqual(self.client.get(URL, headers=self.portal).status_code, 403)
+
+    def test_notification_email_is_required_and_checked(self):
+        for value in (None, "", "   ", "user2", "user2@localhost", "a@b.co, c@d.co", "a@b.co\nBcc: x@y.co", 7):
+            with self.subTest(value=value):
+                payload = body(externalTicketId="AX-MAIL")
+                if value is None:
+                    del payload["notificationEmail"]
+                else:
+                    payload["notificationEmail"] = value
+                response = self.client.post(URL, headers=self.portal, json=payload)
+                self.assertEqual(response.status_code, 400, response.text)
+                self.assertIn("notificationEmail", response.json()["detail"])
+        self.assertEqual(self.client.get(URL, headers=self.portal).json()["total"], 0)
+        saved = self.client.post(URL, headers=self.portal, json=body(notificationEmail=" user2@example.test "))
+        self.assertEqual(saved.status_code, 200, saved.text)
+        item = self.client.get(f"{URL}/{saved.json()['requestId']}", headers=self.portal).json()
+        self.assertEqual(item["notificationEmail"], "user2@example.test")
+        self.assertEqual(self.client.get(URL, headers=self.portal, params={"status": "CANCELLED"}).json()["total"], 0)
+
+    def test_desk_path_keeps_accepting_but_flags_a_bad_address(self):
+        self.use(EXTERNAL_API_KEYS=f"axportal={PORTAL_KEY}", TD_API_KEY="test-only-legacy-td-key")
+        response = self.client.post("/api/external/td/resource-reservation-requests",
+                                    headers={"X-TD-API-KEY": "test-only-legacy-td-key"},
+                                    json=body(sourceSystem="TD", externalTicketId="T-10", notificationEmail="user2"))
+        self.assertEqual((response.status_code, response.json()["validationStatus"]), (200, "ERROR"), response.text)
+        with Session(self.engine) as db:
+            row = db.get(ResourceReservationRequest, int(response.json()["requestId"]))
+            self.assertEqual(row.status, "VALIDATION_FAILED")
+            self.assertIn("notificationEmail 형식이 올바르지 않습니다.", row.validation_messages_json)
 
     def test_bad_bodies_are_rejected_without_creating_requests(self):
         for content in (b"{not json", b"[1, 2]", b'"text"'):

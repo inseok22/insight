@@ -36,6 +36,11 @@ def _address(value: str | None) -> str | None:
     return address if local and "." in domain and " " not in address else None
 
 
+def valid_mail_address(value: object) -> str | None:
+    """메일을 보낼 수 있는 주소면 다듬어 돌려주고, 아니면 None. 접수 단계 검사에 쓴다."""
+    return _address(value) if isinstance(value, str) else None
+
+
 def send_mail(to: str | None, subject: str, body: str) -> MailResult:
     settings = get_settings()
     if not settings.mail_enabled:

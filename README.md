@@ -9,7 +9,7 @@ TSlurm Insight 관리자 웹앱으로, 외부 모니터링 화면을 iframe으�
 
 | 사용자 | 주요 흐름 |
 |---|---|
-| 일반 신청자 | `/register`에서 아이디, 비밀번호, 이름, 생년월일, 소속, 이메일 입력 → `/api/v1/auth/register` 호출 → `desk_users.users`에 `pending` 신청 생성 |
+| 일반 신청자 | `/register`에서 아이디, 비밀번호, 이름, 연락처, 소속, 이메일 입력 → `/api/v1/auth/register` 호출 → `desk_users.users`에 `pending` 신청 생성 |
 | 관리자 | `/login`에서 Insight 관리자 로그인 → `/ops/*` 진입 → Dashboard/Node/Job/GPU/Power/K8s/SNMP 외부 화면 조회 → `/ops/settings`에서 Desk 가입신청 조회/승인/거절 |
 
 중요한 설계는 “Insight 관리자 계정”과 “Desk 가입신청 사용자”가 분리되어 있다는 점입니다. 관리자는 `insight_admin.admins`에 있고, 가입신청 데이터는 `desk_users.users`에 있습니다.
@@ -92,7 +92,7 @@ DB는 두 개로 나뉩니다.
 
 `admins` 모델은 [models/admin.py](/Users/choi/Documents/insight-inseok/backend/app/models/admin.py:1)에 있고 컬럼은 `id`, `username`, `password_hash`, `full_name`, `is_active`, `created_at`, `updated_at`입니다. `role`은 DB 컬럼이 아니라 property로 항상 `"admin"`을 반환합니다.
 
-`users` 모델은 [models/user.py](/Users/choi/Documents/insight-inseok/backend/app/models/user.py:1)에 있습니다. 주요 컬럼은 `username`, `password_hash`, `full_name`, `email`, `birth_date`, `affiliation`, `is_active`, `approval_status`, `reviewed_at`, `reviewed_by`, `rejection_reason`, timestamps입니다.
+`users` 모델은 [models/user.py](/Users/choi/Documents/insight-inseok/backend/app/models/user.py:1)에 있습니다. 주요 컬럼은 `username`, `password_hash`, `full_name`, `email`, `phone`, `affiliation`, `is_active`, `approval_status`, `reviewed_at`, `reviewed_by`, `rejection_reason`, timestamps입니다.
 
 가입신청 생성 흐름은 `Register.tsx -> POST /auth/register -> user_service.create_user()`입니다. 비밀번호는 [security.py](/Users/choi/Documents/insight-inseok/backend/app/core/security.py:1)의 `pwdlib.PasswordHash.recommended()`로 해시되어 `password_hash`에 저장됩니다. 생성 시 `approval_status=pending`, `is_active=False`입니다.
 

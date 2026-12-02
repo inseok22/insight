@@ -19,6 +19,8 @@ class ExternalReservationStatusResponse(BaseModel):
     validationMessages: list[str]
     title: str | None
     requesterUsername: str | None
+    notificationEmail: str | None
+    notificationStatus: str | None
     partitionType: str | None
     slurmPartition: str | None
     requestedCpuCores: int | None

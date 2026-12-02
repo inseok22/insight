@@ -57,7 +57,7 @@ def create_user(db: Session, payload: UserCreate) -> User:
         full_name=f"{payload.surname}{payload.given_name}",  # 성+이름 (표시/검색용)
         group_name=payload.group_name,
         email=payload.email,
-        birth_date=payload.birth_date,
+        phone=payload.phone,
         affiliation=payload.affiliation,
         is_active=False,
         approval_status=ApprovalStatus.PENDING,

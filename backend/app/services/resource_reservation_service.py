@@ -21,7 +21,7 @@ from app.schemas.resource_reservation import (
 )
 from app.services.mail_service import (
     MailResult, mail_result_sentence, reservation_approved_mail, reservation_cancelled_mail,
-    reservation_rejected_mail, send_mail,
+    reservation_rejected_mail, send_mail, valid_mail_address,
 )
 from app.services.slurm_service import (
     cancel_slurm_job,
@@ -132,6 +132,9 @@ def _to_external_status(request: ResourceReservationRequest) -> ExternalReservat
         validationMessages=_as_string_list(request.validation_messages_json),
         title=request.title,
         requesterUsername=request.requester_username,
+        notificationEmail=request.notification_email,
+        # 결과 메일 발송 결과(SENT/FAILED/SKIPPED). 아직 보낼 일이 없었으면 null. SMTP 오류 원문은 담지 않는다.
+        notificationStatus=request.notification_status,
         partitionType=request.partition_type,
         slurmPartition=request.slurm_partition,
         requestedCpuCores=request.requested_cpu_cores,
@@ -670,6 +673,13 @@ def _build_request(payload: object) -> ResourceReservationRequest:
     idempotency_key = _blank_to_none(_raw_text(data.get("idempotencyKey")))
     requester_username = _required_text(data.get("requesterUsername"), "requesterUsername", messages)
     notification_email = _required_text(data.get("notificationEmail"), "notificationEmail", messages)
+    if notification_email and notification_email.strip():
+        # 결과 메일을 보낼 수 없는 주소는 접수 단계에서 알린다. 발송 때와 같은 기준으로 본다.
+        address = valid_mail_address(notification_email)
+        if address:
+            notification_email = address
+        else:
+            messages.append("notificationEmail 형식이 올바르지 않습니다.")
     title = _required_text(data.get("title"), "title", messages)
     detail = _raw_text(data.get("detail"))
 

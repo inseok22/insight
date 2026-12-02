@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Button, Form, Input, Select, Typography, message } from 'antd';
-import { UserOutlined, LockOutlined, TeamOutlined, MailOutlined } from '@ant-design/icons';
+import { UserOutlined, LockOutlined, TeamOutlined, MailOutlined, PhoneOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'react-router-dom';
 import { safeRedirectUrl } from '../utils/redirect';
+import { PHONE_MESSAGE, PHONE_PATTERN, formatPhone } from '../utils/phone';
 
 type RegisterFields = {
     username: string;
@@ -11,9 +12,7 @@ type RegisterFields = {
     surname: string;       // 성 (LDAP sn)
     given_name: string;    // 이름 (LDAP cn)
     group_name: string;    // 그룹 (LDAP gidNumber 매핑)
-    birth_year: string;
-    birth_month: string;
-    birth_day: string;
+    phone: string;         // 연락처 (010-0000-0000)
     affiliation: string;
     email: string;
 };
@@ -22,11 +21,6 @@ type RegisterFields = {
 const groupOptions = [{ value: 'tslurm', label: 'tslurm' }];
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
-
-const months = Array.from({ length: 12 }, (_, i) => ({
-    value: String(i + 1).padStart(2, '0'),
-    label: `${i + 1}월`,
-}));
 
 export default function Register() {
     const [loading, setLoading] = useState(false);
@@ -39,9 +33,6 @@ export default function Register() {
     const redirectUrl = safeRedirectUrl(searchParams.get('redirect'), window.location.origin);
 
     const onFinish = async (values: RegisterFields) => {
-        // 생년월일 조합: "1990-01-15" 형식으로 만들기
-        const birth_date = `${values.birth_year}-${values.birth_month}-${values.birth_day.padStart(2, '0')}`;
-
         try {
             setLoading(true);
 
@@ -56,7 +47,7 @@ export default function Register() {
                     given_name: values.given_name,
                     group_name: values.group_name,
                     email: values.email,
-                    birth_date,
+                    phone: values.phone,
                     affiliation: values.affiliation,
                 }),
             });
@@ -179,37 +170,18 @@ export default function Register() {
                         <Select size="large" placeholder="그룹 선택" options={groupOptions} />
                     </Form.Item>
 
-                    {/* 생년월일: 년/월/일 세 개 필드 조합 */}
-                    <Form.Item label="생년월일" required>
-                        <div style={{ display: 'flex', gap: 8 }}>
-                            <Form.Item
-                                name="birth_year"
-                                noStyle
-                                rules={[
-                                    { required: true, message: '년도를 입력해 주세요.' },
-                                    { pattern: /^\d{4}$/, message: '4자리 숫자로 입력해 주세요.' },
-                                ]}
-                            >
-                                <Input size="large" placeholder="년(4자)" maxLength={4} style={{ width: 110 }} />
-                            </Form.Item>
-                            <Form.Item
-                                name="birth_month"
-                                noStyle
-                                rules={[{ required: true, message: '월을 선택해 주세요.' }]}
-                            >
-                                <Select size="large" placeholder="월" style={{ width: 90 }} options={months} />
-                            </Form.Item>
-                            <Form.Item
-                                name="birth_day"
-                                noStyle
-                                rules={[
-                                    { required: true, message: '일을 입력해 주세요.' },
-                                    { pattern: /^\d{1,2}$/, message: '숫자로 입력해 주세요.' },
-                                ]}
-                            >
-                                <Input size="large" placeholder="일" maxLength={2} style={{ width: 80 }} />
-                            </Form.Item>
-                        </div>
+                    {/* 연락처: 숫자만 쳐도 010-1234-5678 모양으로 정리된다 */}
+                    <Form.Item
+                        label="연락처"
+                        name="phone"
+                        normalize={formatPhone}
+                        rules={[
+                            { required: true, message: '연락처를 입력해 주세요.' },
+                            { pattern: PHONE_PATTERN, message: PHONE_MESSAGE },
+                        ]}
+                    >
+                        <Input size="large" prefix={<PhoneOutlined />} placeholder="010-0000-0000" maxLength={13}
+                            inputMode="numeric" allowClear />
                     </Form.Item>
 
                     {/* 소속 */}

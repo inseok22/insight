@@ -282,7 +282,8 @@ class AdminMigrationTest(unittest.TestCase):
 
     def test_desk_user_creation_still_stores_ssha(self):
         user = create_user(self.db, UserCreate(username="desk-user", password=PASSWORD,
-                                              surname="테스트", given_name="사용자"))
+                                              surname="테스트", given_name="사용자",
+                                              email="desk-user@example.test", phone="010-1234-5678"))
         with Session(self.engine) as fresh:
             stored = fresh.get(User, user.id)
             self.assertTrue(stored.password_hash.startswith("{SSHA}"))

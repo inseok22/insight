@@ -26,7 +26,9 @@ class User(UserBase):
     group_name: Mapped[str] = mapped_column(String(50), default="tslurm", nullable=False)  # LDAP gidNumber 매핑용
     uid_number: Mapped[int | None] = mapped_column(unique=True, nullable=True)    # LDAP uidNumber, 승인 시 10001~ 발급
     email: Mapped[str | None] = mapped_column(String(100), nullable=True)         # LDAP mail
-    birth_date: Mapped[str | None] = mapped_column(String(20), nullable=True)     # 데스크 기록용 (예: "1990-01-15")
+    phone: Mapped[str | None] = mapped_column(String(20), nullable=True)          # 데스크 기록용 연락처 (예: "010-1234-5678")
+    # 예전 가입 양식의 생년월일. 더 이상 받지도 보여 주지도 않으며, 기존 값만 남겨 둔다.
+    birth_date: Mapped[str | None] = mapped_column(String(20), nullable=True)
     affiliation: Mapped[str | None] = mapped_column(String(100), nullable=True)   # 데스크 기록용 (소속)
     is_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     approval_status: Mapped[ApprovalStatus] = mapped_column(

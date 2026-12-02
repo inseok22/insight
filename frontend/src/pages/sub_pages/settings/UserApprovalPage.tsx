@@ -13,7 +13,7 @@ type UserRow = {
   full_name?: string | null;
   group_name?: string | null;
   email?: string | null;
-  birth_date?: string | null;
+  phone?: string | null;
   affiliation?: string | null;
   approval_status: ApprovalStatus;
   is_active: boolean;
@@ -291,7 +291,7 @@ export default function UserApprovalPage() {
           <Descriptions.Item label="아이디">{selectedRecord?.username || '-'}</Descriptions.Item>
           <Descriptions.Item label="그룹">{selectedRecord?.group_name || '-'}</Descriptions.Item>
           <Descriptions.Item label="이메일">{selectedRecord?.email || '-'}</Descriptions.Item>
-          <Descriptions.Item label="생년월일">{selectedRecord?.birth_date || '-'}</Descriptions.Item>
+          <Descriptions.Item label="연락처">{selectedRecord?.phone || '-'}</Descriptions.Item>
           <Descriptions.Item label="소속">{selectedRecord?.affiliation || '-'}</Descriptions.Item>
           <Descriptions.Item label="상태">
             {renderStatusTag(selectedRecord?.approval_status)}

@@ -138,6 +138,20 @@ class InsightDeliveryTest(unittest.TestCase):
         self.assertIn("Permission denied", result.detail)
         self.assertNotIn("Warning", result.detail)
 
+    def test_sync_failure_reports_the_exit_code_not_the_ssh_host_key_notice(self):
+        from app.services import lsc_sync
+        on = Settings(_env_file=None, monitoring_scope="insight", LSC_SYNC_ENABLED=True, LSC_SSH_HOST="10.0.0.9")
+        notice = "Warning: Permanently added '[10.0.0.9]:22' (ED25519) to the list of known hosts."
+        for stderr, stdout, expected in ((notice, "", "종료 코드 1 (원격 명령이 오류 문구 없이 실패)"),
+                                         (notice + "\nlsc: connection refused", "", "종료 코드 1: lsc: connection refused"),
+                                         (notice, "sync failed", "종료 코드 1: sync failed")):
+            with self.subTest(stderr=stderr, stdout=stdout), \
+                 patch("app.services.lsc_sync.get_settings", return_value=on), \
+                 patch("app.services.lsc_sync.subprocess.run",
+                       return_value=SimpleNamespace(returncode=1, stderr=stderr, stdout=stdout)):
+                result = lsc_sync.run_lsc_sync()
+            self.assertEqual((result.ok, result.detail), (False, expected))
+
     def test_signup_switch_does_not_open_other_deliveries(self):
         for scope in ("profile", "kac", "gpu_llm"):
             with self.subTest(scope=scope):

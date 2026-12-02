@@ -1,9 +1,11 @@
+import re
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_serializer, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, field_serializer, field_validator, model_validator
 
 from app.models.user import ApprovalStatus
+from app.services.mail_service import valid_mail_address
 from app.utils.timezone import to_kst_iso_system
 
 # LDAP uid / POSIX 계정명 규칙: 소문자로 시작, 소문자·숫자·-·_ 만, 3~32자
@@ -17,6 +19,30 @@ GroupName = Literal["tslurm"]
 DESK_PASSWORD_MIN_LENGTH = 8
 DESK_PASSWORD_MAX_LENGTH = 128
 
+# 연락처는 휴대폰 번호만 받는다. 화면이 숫자만 받아도 이 모양으로 정리해 보낸다.
+PHONE_PATTERN = r"^010-\d{4}-\d{4}$"
+PHONE_MESSAGE = "연락처는 010-0000-0000 형식으로 입력해 주세요."
+EMAIL_MESSAGE = "이메일 주소 형식이 올바르지 않습니다."
+
+
+def clean_phone(value: str) -> str:
+    value = value.strip()
+    if not re.fullmatch(PHONE_PATTERN, value):
+        raise ValueError(PHONE_MESSAGE)
+    return value
+
+
+def clean_email(value: str) -> str:
+    # 결과 메일을 실제로 보낼 수 있는 주소인지 발송 때와 같은 기준으로 본다.
+    address = valid_mail_address(value)
+    if not address:
+        raise ValueError(EMAIL_MESSAGE)
+    return address
+
+
+Phone = Annotated[str, AfterValidator(clean_phone)]
+Email = Annotated[str, Field(max_length=100), AfterValidator(clean_email)]
+
 
 class UserCreate(BaseModel):
     username: str = Field(pattern=USERNAME_PATTERN, max_length=50)
@@ -24,8 +50,8 @@ class UserCreate(BaseModel):
     surname: str = Field(min_length=1, max_length=50)        # sn (성)
     given_name: str = Field(min_length=1, max_length=50)     # cn (이름)
     group_name: GroupName = "tslurm"                         # gidNumber 매핑
-    email: str | None = Field(default=None, max_length=100)
-    birth_date: str | None = Field(default=None, max_length=20)
+    email: Email                                             # 승인·반려 결과를 받을 주소
+    phone: Phone
     affiliation: str | None = Field(default=None, max_length=100)
 
 
@@ -40,7 +66,7 @@ class UserRead(BaseModel):
     group_name: str | None = None
     uid_number: int | None = None
     email: str | None = None
-    birth_date: str | None = None
+    phone: str | None = None
     affiliation: str | None = None
     is_active: bool
     approval_status: ApprovalStatus
@@ -83,7 +109,7 @@ class UserProfilePatch(BaseModel):
     surname: str | None = Field(default=None, min_length=1, max_length=50)
     given_name: str | None = Field(default=None, min_length=1, max_length=50)
     email: str | None = Field(default=None, max_length=100)
-    birth_date: str | None = Field(default=None, max_length=20)
+    phone: str | None = Field(default=None, max_length=20)
     affiliation: str | None = Field(default=None, max_length=100)
 
     @field_validator("*", mode="before")
@@ -91,10 +117,23 @@ class UserProfilePatch(BaseModel):
     def trim(cls, value):
         return value.strip() if isinstance(value, str) else value
 
-    @field_validator("email", "birth_date", "affiliation")
+    @field_validator("email", "affiliation")
     @classmethod
     def blank_clears(cls, value: str | None) -> str | None:
         return value or None
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, value: str | None) -> str | None:
+        return clean_email(value) if value else None
+
+    @field_validator("phone")
+    @classmethod
+    def check_phone(cls, value: str | None) -> str | None:
+        # 연락처는 필수 항목이라 빈 값으로 지울 수 없다.
+        if value is None:
+            raise ValueError(PHONE_MESSAGE)
+        return clean_phone(value)
 
     @model_validator(mode="after")
     def validate_changes(self) -> "UserProfilePatch":

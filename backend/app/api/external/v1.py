@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.db.session import get_admin_db
 from app.dependencies.features import require_feature
+from app.services.mail_service import valid_mail_address
 from app.schemas.resource_reservation import (
     ExternalReservationStatusListResponse,
     ExternalReservationStatusResponse,
@@ -28,7 +29,7 @@ router = APIRouter(prefix="/external/v1", tags=["external-v1"],
                    dependencies=[Depends(require_feature("resource_reservations"))])
 AdminDbDep = Annotated[Session, Depends(get_admin_db)]
 ReservationStatus = Literal["PENDING_APPROVAL", "VALIDATION_FAILED", "APPLYING_TO_SLURM", "SLURM_RESERVED",
-                            "SLURM_APPLY_FAILED", "REJECTED"]
+                            "SLURM_APPLY_FAILED", "REJECTED", "CANCELLED"]
 
 
 def authenticate_client(
@@ -66,6 +67,11 @@ async def create_reservation_request(request: Request, client: ClientDep, db: Ad
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON request body.") from exc
     if not isinstance(payload, dict):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="요청 본문은 JSON 객체여야 합니다.")
+
+    # 처리 결과를 메일로 알려야 하므로 받을 주소가 없는 요청은 접수하지 않는다.
+    if not valid_mail_address(payload.get("notificationEmail")):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="notificationEmail은 필수이며 올바른 이메일 주소여야 합니다.")
 
     # 출처는 본문이 아니라 API 키로 정한다. 중복 방지 키도 연동처별로 나눠 서로의 요청과 섞이지 않게 한다.
     payload = {**payload, "sourceSystem": client}

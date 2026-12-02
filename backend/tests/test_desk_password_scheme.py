@@ -58,7 +58,7 @@ class DeskPasswordSchemeTest(unittest.TestCase):
 
     def test_signup_stores_the_configured_scheme(self):
         payload = UserCreate(username="tester01", password=PASSWORD, surname="Kim", given_name="Test",
-                             group_name="tslurm", email="tester01@example.test")
+                             group_name="tslurm", email="tester01@example.test", phone="010-1234-5678")
         for scheme, prefix in (("ssha", "{SSHA}"), ("argon2", "{ARGON2}$argon2id$")):
             with self.subTest(scheme=scheme):
                 db = FakeDb()
@@ -69,7 +69,8 @@ class DeskPasswordSchemeTest(unittest.TestCase):
 
     def test_signup_password_needs_at_least_eight_characters(self):
         from app.schemas.auth import RegisterRequest
-        fields = dict(username="tester01", surname="Kim", given_name="Test")
+        fields = dict(username="tester01", surname="Kim", given_name="Test", email="tester01@example.test",
+                      phone="010-1234-5678")
         for schema in (UserCreate, RegisterRequest):
             with self.subTest(schema=schema.__name__):
                 with self.assertRaises(ValidationError):

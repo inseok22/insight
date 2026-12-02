@@ -3,6 +3,7 @@ import { Button, Descriptions, Divider, Drawer, Form, Input, Space, Table, Typog
 import type { ColumnsType } from 'antd/es/table';
 import { useNavigate } from 'react-router-dom';
 import { clearAuthStorage } from '../../../utils/auth';
+import { PHONE_MESSAGE, PHONE_PATTERN, formatPhone } from '../../../utils/phone';
 import { formatKstDateTime } from '../../../utils/time';
 
 type UserRow = {
@@ -14,7 +15,7 @@ type UserRow = {
   group_name?: string | null;
   uid_number?: number | null;
   email?: string | null;
-  birth_date?: string | null;
+  phone?: string | null;
   affiliation?: string | null;
   created_at: string;
   updated_at: string;
@@ -27,7 +28,7 @@ type ProfileFields = {
   surname: string;
   given_name: string;
   email?: string;
-  birth_date?: string;
+  phone?: string;
   affiliation?: string;
 };
 
@@ -37,14 +38,14 @@ type PasswordFields = {
 };
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
-const PROFILE_KEYS = ['surname', 'given_name', 'email', 'birth_date', 'affiliation'] as const;
+const PROFILE_KEYS = ['surname', 'given_name', 'email', 'phone', 'affiliation'] as const;
 
 function profileValues(user: UserRow): ProfileFields {
   return {
     surname: user.surname ?? '',
     given_name: user.given_name ?? '',
     email: user.email ?? '',
-    birth_date: user.birth_date ?? '',
+    phone: user.phone ?? '',
     affiliation: user.affiliation ?? '',
   };
 }
@@ -160,6 +161,7 @@ export default function UserManagementPage() {
     { title: '아이디', dataIndex: 'username', key: 'username', width: 150 },
     { title: '소속', dataIndex: 'affiliation', key: 'affiliation', width: 180, render: (value?: string | null) => value || '-' },
     { title: '이메일', dataIndex: 'email', key: 'email', render: (value?: string | null) => value || '-' },
+    { title: '연락처', dataIndex: 'phone', key: 'phone', width: 150, render: (value?: string | null) => value || '-' },
     { title: 'UID', dataIndex: 'uid_number', key: 'uid_number', width: 100, render: (value?: number | null) => value ?? '-' },
     { title: '승인일시', dataIndex: 'reviewed_at', key: 'reviewed_at', width: 200, render: (value?: string | null) => formatKstDateTime(value) },
   ];
@@ -194,7 +196,7 @@ export default function UserManagementPage() {
         loading={listLoading}
         columns={columns}
         dataSource={rows}
-        scroll={{ x: 900 }}
+        scroll={{ x: 1050 }}
         pagination={{ pageSize: 15, showSizeChanger: false, showTotal: (total) => `총 ${total}명` }}
         onRow={(record) => ({ onClick: () => openUser(record), style: { cursor: 'pointer' } })}
       />
@@ -239,9 +241,9 @@ export default function UserManagementPage() {
             rules={[{ type: 'email', message: '올바른 이메일 형식이 아닙니다.' }, { max: 100, message: '100자 이내로 입력해 주세요.' }]}>
             <Input allowClear />
           </Form.Item>
-          <Form.Item label="생년월일" name="birth_date"
-            rules={[{ pattern: /^\d{4}-\d{2}-\d{2}$/, message: '1990-01-15 형식으로 입력해 주세요.' }]}>
-            <Input placeholder="1990-01-15" maxLength={10} allowClear />
+          <Form.Item label="연락처" name="phone" normalize={formatPhone}
+            rules={[{ required: true, message: '연락처를 입력해 주세요.' }, { pattern: PHONE_PATTERN, message: PHONE_MESSAGE }]}>
+            <Input placeholder="010-0000-0000" maxLength={13} inputMode="numeric" />
           </Form.Item>
           <Form.Item label="소속" name="affiliation" rules={[{ max: 100, message: '100자 이내로 입력해 주세요.' }]}>
             <Input allowClear />

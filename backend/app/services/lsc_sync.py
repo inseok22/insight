@@ -98,7 +98,10 @@ def run_lsc_sync() -> LscSyncResult:
         logger.info("LSC 동기화 성공: %s", target)
         return LscSyncResult(ok=True, detail="LSC 동기화가 완료되었습니다.")
 
-    err = (proc.stderr or proc.stdout or "").strip()
-    snippet = err[-300:] if err else f"종료 코드 {proc.returncode}"
+    # ssh 가 매번 찍는 "Warning: Permanently added ..." 는 원인이 아니므로 걸러 낸다. 원격 스크립트가
+    # 아무 말 없이 0 이 아닌 값으로 끝난 경우에도 무엇이 실패했는지 알 수 있게 종료 코드를 함께 남긴다.
+    lines = [line for line in (proc.stderr or "").strip().splitlines() if not line.startswith("Warning:")]
+    err = "\n".join(lines).strip() or (proc.stdout or "").strip()
+    snippet = f"종료 코드 {proc.returncode}" + (f": {err[-300:]}" if err else " (원격 명령이 오류 문구 없이 실패)")
     logger.error("LSC 동기화 실패(rc=%s): %s", proc.returncode, err)
     return LscSyncResult(ok=False, detail=snippet)
