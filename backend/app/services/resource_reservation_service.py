@@ -1,13 +1,17 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import re
+import time
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.resource_reservation import ResourceReservationRequest
 from app.schemas.resource_reservation import (
+    ExternalReservationStatusListResponse,
+    ExternalReservationStatusResponse,
     ReservationAuditLogResponse,
     ResourceReservationActionResponse,
     ResourceReservationRequestListResponse,
@@ -15,7 +19,17 @@ from app.schemas.resource_reservation import (
     SlurmReservationItem,
     SlurmReservationListResponse,
 )
-from app.services.slurm_service import create_or_update_slurm_reservation, list_slurm_reservations
+from app.services.mail_service import (
+    MailResult, mail_result_sentence, reservation_approved_mail, reservation_cancelled_mail,
+    reservation_received_mail, reservation_rejected_mail, send_mail, valid_mail_address,
+)
+from app.services.slurm_service import (
+    cancel_slurm_job,
+    create_or_update_slurm_reservation,
+    delete_slurm_reservation,
+    list_active_slurm_jobs_in_reservation,
+    list_slurm_reservations,
+)
 from app.utils.timezone import (
     KST,
     epoch_seconds_from_kst_business_datetime,
@@ -31,7 +45,16 @@ STATUS_APPLYING_TO_SLURM = "APPLYING_TO_SLURM"
 STATUS_SLURM_RESERVED = "SLURM_RESERVED"
 STATUS_SLURM_APPLY_FAILED = "SLURM_APPLY_FAILED"
 STATUS_REJECTED = "REJECTED"
+STATUS_CANCELLED = "CANCELLED"
+DESK_TICKET_PREFIX = "OOD-"
+DESK_RESERVATION_PREFIX = "DESK-"
+# 작업을 종료한 직후에는 예약이 잠시 사용 중으로 남는다. 그동안 삭제를 다시 시도하는 횟수와 간격(초).
+RESERVATION_DELETE_ATTEMPTS = 5
+RESERVATION_DELETE_WAIT_SECONDS = 2.0
 VALIDATION_OK = "OK"
+NOTIFICATION_SENT = "SENT"
+NOTIFICATION_FAILED = "FAILED"
+NOTIFICATION_SKIPPED = "SKIPPED"
 VALIDATION_ERROR = "ERROR"
 
 
@@ -65,6 +88,45 @@ def receive_resource_reservation_request(
     return ReservationCreateResult(request=request, duplicated=False)
 
 
+def count_open_reservation_requests(db: Session, username: str) -> int:
+    """그 사용자의 요청 중 아직 정리되지 않은 것의 수: 승인 대기, 처리 중, 생성 실패, 끝나지 않은 예약."""
+    now = datetime.now(timezone.utc)
+    rows = db.execute(select(ResourceReservationRequest).where(
+        ResourceReservationRequest.requester_username == username,
+        ResourceReservationRequest.status.in_(
+            [STATUS_PENDING_APPROVAL, STATUS_APPLYING_TO_SLURM, STATUS_SLURM_APPLY_FAILED, STATUS_SLURM_RESERVED]),
+    )).scalars().all()
+    count = 0
+    for row in rows:
+        end_at = row.end_at
+        if end_at is not None and end_at.tzinfo is None:
+            end_at = end_at.replace(tzinfo=KST)
+        if row.status != STATUS_SLURM_RESERVED or end_at is None or end_at > now:
+            count += 1
+    return count
+
+
+def reservation_received_notice(result: ReservationCreateResult) -> tuple[str, str, str] | None:
+    """새로 접수된 요청의 접수 확인 메일 (받는 주소, 제목, 본문). 보낼 일이 없으면 None.
+
+    중복 접수와 검증 오류가 있는 요청에는 보내지 않는다. 접수 메일의 발송 결과는 notification_status 에
+    남기지 않는다. 그 값은 승인·반려·취소 결과 메일의 것이다.
+    """
+    request = result.request
+    if result.duplicated or request.status != STATUS_PENDING_APPROVAL or not request.notification_email:
+        return None
+    if request.partition_type == "GPU":
+        resource = f"GPU 노드 {request.requested_gpu_nodes}대" if request.requested_gpu_nodes else None
+    else:
+        parts = [f"CPU {request.requested_cpu_cores}코어" if request.requested_cpu_cores else None,
+                 f"메모리 {request.requested_memory_gb}GB" if request.requested_memory_gb else None]
+        resource = ", ".join(part for part in parts if part) or None
+    subject, body = reservation_received_mail(
+        title=request.title or "", username=request.requester_username or "", resource=resource,
+        start_at=_mail_time(request.start_at), end_at=_mail_time(request.end_at))
+    return request.notification_email, subject, body
+
+
 def _with_source_hint(payload: object, source_hint: str | None) -> object:
     """본문에 sourceSystem이 없으면 X-Source 헤더 값으로 채운다."""
     if isinstance(payload, dict) and source_hint and not payload.get("sourceSystem"):
@@ -72,6 +134,64 @@ def _with_source_hint(payload: object, source_hint: str | None) -> object:
         merged["sourceSystem"] = source_hint
         return merged
     return payload
+
+
+def get_external_reservation_status(db: Session, *, source_system: str, request_id: int) -> ExternalReservationStatusResponse:
+    """연동처 자신이 접수한 요청만 돌려준다. 다른 연동처의 요청은 없는 것과 같게 취급한다."""
+    request = db.get(ResourceReservationRequest, request_id)
+    if request is None or request.source_system != source_system:
+        raise LookupError("예약 요청을 찾을 수 없습니다.")
+    return _to_external_status(request)
+
+
+def list_external_reservation_statuses(
+    db: Session, *, source_system: str, external_ticket_id: str | None, status: str | None, limit: int, offset: int,
+) -> ExternalReservationStatusListResponse:
+    conditions = [ResourceReservationRequest.source_system == source_system]
+    if external_ticket_id:
+        conditions.append(ResourceReservationRequest.external_ticket_id == external_ticket_id)
+    if status:
+        conditions.append(ResourceReservationRequest.status == status)
+    total = db.scalar(select(func.count()).select_from(ResourceReservationRequest).where(*conditions)) or 0
+    rows = db.execute(
+        select(ResourceReservationRequest).where(*conditions)
+        .order_by(ResourceReservationRequest.id.desc()).limit(limit).offset(offset)
+    ).scalars().all()
+    return ExternalReservationStatusListResponse(
+        total=total, limit=limit, offset=offset, items=[_to_external_status(row) for row in rows])
+
+
+def _to_external_status(request: ResourceReservationRequest) -> ExternalReservationStatusResponse:
+    reserved = request.status == STATUS_SLURM_RESERVED
+    return ExternalReservationStatusResponse(
+        requestId=str(request.id),
+        externalTicketId=request.external_ticket_id,
+        status=request.status,
+        validationStatus=request.validation_status,
+        validationMessages=_as_string_list(request.validation_messages_json),
+        title=request.title,
+        requesterUsername=request.requester_username,
+        notificationEmail=request.notification_email,
+        # 결과 메일 발송 결과(SENT/FAILED/SKIPPED). 아직 보낼 일이 없었으면 null. SMTP 오류 원문은 담지 않는다.
+        notificationStatus=request.notification_status,
+        partitionType=request.partition_type,
+        slurmPartition=request.slurm_partition,
+        requestedCpuCores=request.requested_cpu_cores,
+        requestedMemoryGb=request.requested_memory_gb,
+        requestedGpuNodes=request.requested_gpu_nodes,
+        startAt=to_kst_iso_business(request.start_at),
+        endAt=to_kst_iso_business(request.end_at),
+        durationMinutes=request.duration_minutes,
+        # 예약 이름은 승인 시점에 정해지지만, Slurm 에 실제로 생긴 뒤에만 알려 준다.
+        slurmReservationName=request.slurm_reservation_name if reserved else None,
+        rejectionReason=request.rejection_reason if request.status == STATUS_REJECTED else None,
+        cancellationReason=request.cancellation_reason if request.status == STATUS_CANCELLED else None,
+        approvedAt=to_kst_iso_system(request.approved_at),
+        rejectedAt=to_kst_iso_system(request.rejected_at),
+        cancelledAt=to_kst_iso_system(request.cancelled_at),
+        createdAt=to_kst_iso_system(request.created_at) or "",
+        updatedAt=to_kst_iso_system(request.updated_at) or "",
+    )
 
 
 def list_resource_reservation_requests(db: Session) -> ResourceReservationRequestListResponse:
@@ -170,6 +290,7 @@ def _build_slurm_reservation_item(
         comment=_blank_to_none(_raw_text(raw.get("comment"))),
         slurmExists=True,
         insightRequestExists=db_req is not None,
+        insightRequestId=str(db_req.id) if db_req and db_req.status == STATUS_SLURM_RESERVED else None,
         lastSyncedAt=now.isoformat(timespec="seconds"),
     )
 
@@ -338,12 +459,144 @@ def reject_resource_reservation_request(
     request.updated_at = now
     db.commit()
     db.refresh(request)
+    mail = _notify_requester(db, request)
     return ResourceReservationActionResponse(
         success=True,
         status=request.status,
         requestId=str(request.id),
-        message="예약 요청이 거절되었습니다.",
+        message=f"예약 요청이 거절되었습니다. {mail_result_sentence(mail)}",
     )
+
+
+def cancel_resource_reservation_request(
+    db: Session,
+    *,
+    request_id: int,
+    admin_username: str,
+    cancellation_reason: str,
+    terminate_jobs: bool = False,
+) -> ResourceReservationActionResponse:
+    """Slurm 예약을 지워 자원을 회수한다. 진행 중이면 그 예약의 작업을 먼저 종료해야 지울 수 있다.
+
+    Slurm 쪽 단계가 하나라도 실패하면 요청 상태는 그대로 두므로, 같은 요청을 다시 보내 이어서 처리할 수 있다.
+    """
+    request = _get_request_or_raise(db, request_id)
+    if request.status != STATUS_SLURM_RESERVED or not request.slurm_reservation_name:
+        raise ValueError("예약이 생성된 요청만 취소할 수 있습니다.")
+    reason = _blank_to_none(cancellation_reason)
+    if not reason:
+        raise ValueError("취소 사유를 입력해 주세요.")
+    end_at = request.end_at.replace(tzinfo=KST) if request.end_at and request.end_at.tzinfo is None else request.end_at
+    if end_at is not None and end_at <= now_kst():
+        raise ValueError("이미 종료된 예약은 취소할 수 없습니다.")
+
+    name = request.slurm_reservation_name
+
+    def failed(message: str, error: str | None, job_count: int | None = None) -> ResourceReservationActionResponse:
+        request.slurm_error = error
+        db.commit()
+        db.refresh(request)
+        return ResourceReservationActionResponse(
+            success=False, status=request.status, requestId=str(request.id), slurmReservationName=name,
+            message=message, slurmError=error, activeJobCount=job_count)
+
+    jobs = list_active_slurm_jobs_in_reservation(name)
+    if not jobs.success:
+        return failed("예약에 걸린 작업을 조회하지 못해 취소하지 않았습니다.", jobs.error)
+    if jobs.job_ids and not terminate_jobs:
+        # 사용자 작업을 끊는 일이라 관리자가 작업 수를 보고 한 번 더 확인해야 진행한다. 오류는 아니다.
+        return ResourceReservationActionResponse(
+            success=False, status=request.status, requestId=str(request.id), slurmReservationName=name,
+            message=f"이 예약으로 제출된 작업 {len(jobs.job_ids)}개가 아직 끝나지 않았습니다. "
+                    "취소하면 이 작업들이 강제 종료됩니다.",
+            activeJobCount=len(jobs.job_ids))
+    for job_id in jobs.job_ids:
+        cancelled = cancel_slurm_job(job_id)
+        if not cancelled.success:
+            return failed(f"작업 {job_id} 을(를) 종료하지 못해 예약을 취소하지 않았습니다.", cancelled.error,
+                          len(jobs.job_ids))
+
+    attempts = RESERVATION_DELETE_ATTEMPTS if jobs.job_ids else 1
+    for attempt in range(attempts):
+        deleted = delete_slurm_reservation(name)
+        if deleted.success or not _slurm_has_reservation(name):
+            break
+        if attempt + 1 < attempts:
+            time.sleep(RESERVATION_DELETE_WAIT_SECONDS)
+    else:
+        return failed("Slurm 예약을 삭제하지 못했습니다. 작업이 종료되는 중이면 잠시 후 다시 시도해 주세요.",
+                      deleted.error, len(jobs.job_ids) or None)
+
+    now = datetime.now(timezone.utc)
+    request.status = STATUS_CANCELLED
+    request.cancelled_by = admin_username
+    request.cancelled_at = now
+    request.cancellation_reason = reason
+    request.cancelled_job_count = len(jobs.job_ids)
+    request.slurm_error = None
+    request.updated_at = now
+    db.commit()
+    db.refresh(request)
+    mail = _notify_requester(db, request)
+    ended = f" 작업 {len(jobs.job_ids)}개를 종료했습니다." if jobs.job_ids else ""
+    return ResourceReservationActionResponse(
+        success=True, status=request.status, requestId=str(request.id), slurmReservationName=name,
+        message=f"예약을 취소하고 자원을 회수했습니다.{ended} {mail_result_sentence(mail)}",
+        activeJobCount=len(jobs.job_ids))
+
+
+def _slurm_has_reservation(name: str) -> bool:
+    """삭제가 실패했을 때 예약이 실제로 남아 있는지 본다. 확인하지 못하면 남아 있다고 본다."""
+    listed = list_slurm_reservations()
+    if not listed.success:
+        return True
+    return any(isinstance(item, dict) and item.get("name") == name for item in listed.reservations)
+
+
+def resend_reservation_notification(db: Session, *, request_id: int) -> ResourceReservationActionResponse:
+    request = _get_request_or_raise(db, request_id)
+    if request.status not in {STATUS_SLURM_RESERVED, STATUS_REJECTED, STATUS_CANCELLED}:
+        raise ValueError("예약이 생성됐거나 거절·취소된 요청만 결과 메일을 보낼 수 있습니다.")
+    mail = _notify_requester(db, request)
+    return ResourceReservationActionResponse(
+        success=mail.ok and not mail.skipped,
+        status=request.status,
+        requestId=str(request.id),
+        slurmReservationName=request.slurm_reservation_name,
+        message=mail_result_sentence(mail).removeprefix("다만 "),
+    )
+
+
+def _notify_requester(db: Session, request: ResourceReservationRequest) -> MailResult:
+    """신청자에게 결과 메일을 보내고 발송 결과를 요청에 남긴다. 실패해도 승인·거절은 그대로 둔다."""
+    fields = {"title": request.title or "", "username": request.requester_username or ""}
+    if request.status == STATUS_REJECTED:
+        subject, body = reservation_rejected_mail(**fields, reason=request.rejection_reason)
+    elif request.status == STATUS_CANCELLED:
+        subject, body = reservation_cancelled_mail(
+            **fields, reservation_name=request.slurm_reservation_name, start_at=_mail_time(request.start_at),
+            end_at=_mail_time(request.end_at), reason=request.cancellation_reason,
+            terminated_jobs=request.cancelled_job_count)
+    else:
+        subject, body = reservation_approved_mail(
+            **fields, reservation_name=request.slurm_reservation_name, partition=request.slurm_partition,
+            start_at=_mail_time(request.start_at), end_at=_mail_time(request.end_at))
+    mail = send_mail(request.notification_email, subject, body)
+    request.notification_status = (
+        NOTIFICATION_SKIPPED if mail.skipped else NOTIFICATION_SENT if mail.ok else NOTIFICATION_FAILED)
+    request.notification_error = None if mail.ok and not mail.skipped else mail.detail
+    db.commit()
+    db.refresh(request)
+    return mail
+
+
+def _mail_time(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    # 예약 시각은 to_kst_iso_business 와 같게, 시간대 없는 값을 KST 로 본다.
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=KST)
+    return value.astimezone(KST).strftime("%Y-%m-%d %H:%M (KST)")
 
 
 def retry_slurm_reservation_request(
@@ -356,9 +609,9 @@ def retry_slurm_reservation_request(
     if request.status != STATUS_SLURM_APPLY_FAILED:
         raise ValueError("Slurm 반영 실패 상태의 요청만 재시도할 수 있습니다.")
 
-    payload = request.slurm_payload_json if isinstance(request.slurm_payload_json, dict) else build_slurm_reservation_payload(request)
-    if "name" not in payload:
-        payload = build_slurm_reservation_payload(request)
+    # 저장해 둔 payload를 다시 보내지 않고 새로 만든다. 예약 이름은 처음 정한 것을 그대로 쓰므로 같은
+    # 예약을 가리키고, payload 형식을 고친 뒤에는 실패했던 요청도 재시도로 고친 형식이 나간다.
+    payload = build_slurm_reservation_payload(request)
     now = datetime.now(timezone.utc)
     request.slurm_reservation_name = str(payload["name"])
     request.slurm_payload_json = payload
@@ -380,11 +633,15 @@ def build_slurm_reservation_payload(request: ResourceReservationRequest) -> dict
     # reservation name은 externalTicketId를 우선 사용한다(slurmrestd 목표 포맷). 재시도 시에는
     # 처음 정한 이름(slurm_reservation_name)을 그대로 재사용한다.
     reservation_name = _safe_slurm_reservation_name(
-        request.slurm_reservation_name or request.external_ticket_id or f"insight-rsv-{request.id}"
+        request.slurm_reservation_name
+        or _reservation_name_from_ticket(request.external_ticket_id)
+        or f"insight-rsv-{request.id}"
     )
     payload: dict[str, object] = {
         "name": reservation_name,
-        "users": request.requester_username,
+        # slurmrestd v0.0.44는 users를 목록으로 받는다. 문자열로 보내면 경고와 함께 버려져
+        # 사용자 없는 예약이 되고 "Invalid account or account/partition combination"(2045)으로 거절된다.
+        "users": [request.requester_username],
         "partition": request.slurm_partition,
         "start_time": {"set": True, "infinite": False, "number": epoch_seconds_from_kst_business_datetime(request.start_at)},
         "duration": {"set": True, "infinite": False, "number": request.duration_minutes},
@@ -411,6 +668,16 @@ def build_slurm_reservation_payload(request: ResourceReservationRequest) -> dict
         payload["node_count"] = {"set": True, "infinite": False, "number": 1}
 
     return payload
+
+
+def _reservation_name_from_ticket(ticket_id: str | None) -> str | None:
+    """Desk 가 보내는 티켓 번호는 "OOD-" 로 시작한다. 예약 이름에는 제품 이름인 "DESK-" 를 쓴다.
+
+    티켓 번호 자체는 받은 그대로 저장하므로 Desk 쪽 번호와 계속 대조할 수 있다.
+    """
+    if ticket_id and ticket_id.startswith(DESK_TICKET_PREFIX):
+        return DESK_RESERVATION_PREFIX + ticket_id[len(DESK_TICKET_PREFIX):]
+    return ticket_id
 
 
 def _find_existing_request(db: Session, payload: object) -> ResourceReservationRequest | None:
@@ -445,6 +712,13 @@ def _build_request(payload: object) -> ResourceReservationRequest:
     idempotency_key = _blank_to_none(_raw_text(data.get("idempotencyKey")))
     requester_username = _required_text(data.get("requesterUsername"), "requesterUsername", messages)
     notification_email = _required_text(data.get("notificationEmail"), "notificationEmail", messages)
+    if notification_email and notification_email.strip():
+        # 결과 메일을 보낼 수 없는 주소는 접수 단계에서 알린다. 발송 때와 같은 기준으로 본다.
+        address = valid_mail_address(notification_email)
+        if address:
+            notification_email = address
+        else:
+            messages.append("notificationEmail 형식이 올바르지 않습니다.")
     title = _required_text(data.get("title"), "title", messages)
     detail = _raw_text(data.get("detail"))
 
@@ -553,12 +827,13 @@ def _apply_slurm_payload(
         request.slurm_error = None
         db.commit()
         db.refresh(request)
+        mail = _notify_requester(db, request)
         return ResourceReservationActionResponse(
             success=True,
             status=request.status,
             requestId=str(request.id),
             slurmReservationName=request.slurm_reservation_name,
-            message=success_message,
+            message=f"{success_message} {mail_result_sentence(mail)}",
         )
 
     request.status = STATUS_SLURM_APPLY_FAILED
@@ -603,7 +878,13 @@ def _to_list_item(request: ResourceReservationRequest) -> ResourceReservationReq
         approvedAt=to_kst_iso_system(request.approved_at),
         rejectedBy=request.rejected_by,
         rejectedAt=to_kst_iso_system(request.rejected_at),
+        cancellationReason=request.cancellation_reason,
+        cancelledBy=request.cancelled_by,
+        cancelledAt=to_kst_iso_system(request.cancelled_at),
+        cancelledJobCount=request.cancelled_job_count,
         slurmError=request.slurm_error,
+        notificationStatus=request.notification_status,
+        notificationError=request.notification_error,
         createdAt=to_kst_iso_system(request.created_at) or "",
         updatedAt=to_kst_iso_system(request.updated_at) or "",
         auditLogs=_build_audit_logs(request),
@@ -666,6 +947,15 @@ def _build_audit_logs(request: ResourceReservationRequest) -> list[ReservationAu
                 actor=request.rejected_by or "admin",
                 message=request.rejection_reason or "관리자가 예약 요청을 거절했습니다.",
                 createdAt=to_kst_iso_system(request.rejected_at) or "",
+            )
+        )
+    if request.cancelled_at:
+        logs.append(
+            ReservationAuditLogResponse(
+                action="CANCELLED",
+                actor=request.cancelled_by or "admin",
+                message=request.cancellation_reason or "관리자가 예약을 취소했습니다.",
+                createdAt=to_kst_iso_system(request.cancelled_at) or "",
             )
         )
     return logs
@@ -749,19 +1039,20 @@ def _parse_optional_int(value: str | None, field_name: str, messages: list[str])
 def _map_partition(label: str | None) -> tuple[str | None, str | None]:
     """OOD partitionLabel("GPU"/"General"/"BigMem")을 (자원 유형, Slurm 파티션 이름)으로 변환한다.
 
-    현재 실제 Slurm 파티션은 bridge_1 단일이라 세 라벨 모두 bridge_1로 보낸다.
-    Slurm 파티션이 늘어나면 아래 매핑의 두 번째 값만 바꾸면 된다.
+    Slurm 파티션은 현장마다 이름이 달라 SLURM_RESERVATION_PARTITION 설정에서 읽는다. 지금은 세 라벨
+    모두 그 한 파티션으로 보낸다. 라벨별로 파티션을 나눠야 하면 아래 두 번째 값을 나눈다.
     (자원 유형 GENERAL/BIGMEM/GPU 구분은 자원 필드 매핑/검증용으로 유지한다.)
     """
     if not label:
         return None, None
+    partition = get_settings().slurm_reservation_partition
     normalized = label.lower()
     if "일반" in label or "general" in normalized:
-        return "GENERAL", "bridge_1"
+        return "GENERAL", partition
     if "대용량" in label or "bigmem" in normalized:
-        return "BIGMEM", "bridge_1"
+        return "BIGMEM", partition
     if "gpu" in normalized:
-        return "GPU", "bridge_1"
+        return "GPU", partition
     return None, None
 
 

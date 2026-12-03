@@ -4,10 +4,13 @@ export type ReservationRequestStatus =
   | 'APPLYING_TO_SLURM'
   | 'SLURM_RESERVED'
   | 'SLURM_APPLY_FAILED'
-  | 'REJECTED';
+  | 'REJECTED'
+  | 'CANCELLED';
 
 export type ValidationStatus = 'OK' | 'WARNING' | 'ERROR';
 export type PartitionType = 'GENERAL' | 'BIGMEM' | 'GPU';
+// 결과 메일 발송 상태. 아직 보낼 일이 없었으면 null.
+export type NotificationStatus = 'SENT' | 'FAILED' | 'SKIPPED';
 
 export interface ReservationAuditLog {
   action: string;
@@ -56,7 +59,13 @@ export interface ResourceReservationRequest {
   approvedAt: string | null;
   rejectedBy: string | null;
   rejectedAt: string | null;
+  cancellationReason: string | null;
+  cancelledBy: string | null;
+  cancelledAt: string | null;
+  cancelledJobCount: number | null;
   slurmError: string | null;
+  notificationStatus: NotificationStatus | null;
+  notificationError: string | null;
   createdAt: string;
   updatedAt: string;
   auditLogs: ReservationAuditLog[];
@@ -74,6 +83,8 @@ export interface ResourceReservationActionResponse {
   message: string;
   slurmReservationName?: string | null;
   slurmError?: string | null;
+  // 취소를 막고 있는(확인이 필요한) 작업 수, 또는 취소하면서 종료한 작업 수.
+  activeJobCount?: number | null;
 }
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
@@ -117,6 +128,19 @@ export async function retrySlurmReservationRequest(
   adminMemo?: string,
 ): Promise<ResourceReservationActionResponse> {
   return postReservationAction(`${requestId}/retry-slurm`, { adminMemo });
+}
+
+// terminateJobs 없이 보냈는데 끝나지 않은 작업이 있으면, 서버는 아무것도 지우지 않고 작업 수만 돌려준다.
+export async function cancelResourceReservationRequest(
+  requestId: string,
+  cancellationReason: string,
+  terminateJobs: boolean,
+): Promise<ResourceReservationActionResponse> {
+  return postReservationAction(`${requestId}/cancel`, { cancellationReason, terminateJobs });
+}
+
+export async function resendReservationNotification(requestId: string): Promise<ResourceReservationActionResponse> {
+  return postReservationAction(`${requestId}/resend-notification`, {});
 }
 
 async function postReservationAction(path: string, body: object): Promise<ResourceReservationActionResponse> {

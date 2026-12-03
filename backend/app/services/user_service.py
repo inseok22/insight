@@ -47,6 +47,8 @@ def get_user_by_id(db: Session, user_id: int) -> User | None:
 def create_user(db: Session, payload: UserCreate) -> User:
     existing = get_user_by_username(db, payload.username)
     if existing:
+        if existing.approval_status == ApprovalStatus.DELETED:
+            raise ValueError("삭제된 계정의 아이디는 다시 사용할 수 없습니다.")
         raise ValueError("이미 존재하는 사용자 아이디입니다.")
 
     user = User(
@@ -57,7 +59,7 @@ def create_user(db: Session, payload: UserCreate) -> User:
         full_name=f"{payload.surname}{payload.given_name}",  # 성+이름 (표시/검색용)
         group_name=payload.group_name,
         email=payload.email,
-        birth_date=payload.birth_date,
+        phone=payload.phone,
         affiliation=payload.affiliation,
         is_active=False,
         approval_status=ApprovalStatus.PENDING,
@@ -98,3 +100,63 @@ def reject_user(db: Session, *, user_id: int) -> None:
         raise ValueError("이미 처리된 신청입니다.")
     db.delete(user)
     db.commit()
+
+
+# OpenLDAP 계정에 실려 있는 항목. 이 값이 바뀌면 LSC 동기화가 필요하다.
+LDAP_PROFILE_FIELDS = frozenset({"surname", "given_name", "email"})
+
+
+def _get_approved_user(db: Session, user_id: int) -> User:
+    user = get_user_by_id(db, user_id)
+    if not user:
+        raise LookupError("사용자를 찾을 수 없습니다.")
+    if user.approval_status != ApprovalStatus.APPROVED:
+        raise ValueError("승인된 사용자만 수정할 수 있습니다.")
+    return user
+
+
+def update_user_profile(db: Session, *, user_id: int, changes: dict[str, str | None]) -> set[str]:
+    """신상정보를 고치고 실제로 값이 바뀐 항목 이름을 돌려준다."""
+    user = _get_approved_user(db, user_id)
+    changed = {name for name, value in changes.items() if getattr(user, name) != value}
+    for name in changed:
+        setattr(user, name, changes[name])
+    if changed & {"surname", "given_name"}:
+        user.full_name = f"{user.surname or ''}{user.given_name or ''}"
+    if changed:
+        db.add(user)
+        db.commit()
+    return changed
+
+
+# 삭제된 계정의 비밀번호 칸에 넣는 값. 어떤 해시 형식도 아니어서 무엇과도 일치하지 않는다.
+DELETED_PASSWORD_HASH = "{DELETED}"
+
+
+def delete_user(db: Session, *, user_id: int, deleted_by: str, reason: str) -> User:
+    """승인된 계정을 삭제 상태로 바꾼다. 행은 남겨 uidNumber 와 아이디가 다시 발급되지 않게 한다.
+
+    LSC 는 승인 상태인 계정만 읽으므로, 다음 동기화에서 OpenLDAP 계정이 지워진다.
+    """
+    user = _get_approved_user(db, user_id)
+    user.approval_status = ApprovalStatus.DELETED
+    user.is_active = False
+    user.deleted_at = datetime.now(timezone.utc)
+    user.deleted_by = deleted_by
+    user.deletion_reason = reason
+    # 더 쓸 일이 없는 값은 지운다. 이름·이메일·소속은 누구의 계정이었는지 알 수 있게 남긴다.
+    user.password_hash = DELETED_PASSWORD_HASH
+    user.phone = None
+    user.birth_date = None
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def change_user_password(db: Session, *, user_id: int, password: str) -> User:
+    user = _get_approved_user(db, user_id)
+    user.password_hash = hash_password(password)
+    db.add(user)
+    db.commit()
+    return user

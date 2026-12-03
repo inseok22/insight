@@ -3,6 +3,8 @@ from app.core.config import Settings
 
 COMMON = ("gpu", "server")
 HPC = ("kubernetes", "network", "job", "power")
+# Insight 납품: Kubernetes는 제외하고 Network는 SNMP_URL이 있을 때만 연다.
+INSIGHT = ("gpu", "server", "job", "power")
 LLM = (
     "vllm", "vllm_observability", "trace", "user_trace",
     # LLM 납품에서는 Kubernetes와 Network를 비활성화한다.
@@ -30,13 +32,26 @@ def product_config(settings: Settings) -> dict:
         features = ["gpu", "vllm"]
         is_llm = True
     elif settings.monitoring_scope == "kac":
-        # 한국공항공사: 나머지 관제/예약/터미널 기능은 직접 접근도 차단한다.
-        features = ["vllm", "gpu", "server"]
+        # LLM 관측 화면과 GPU/Server를 제공하고 나머지 기능은 직접 접근도 차단한다.
+        features = [*LLM, "gpu", "server"]
         is_llm = True
+    elif settings.monitoring_scope == "insight":
+        # 메뉴·직접 경로·API가 같은 키를 따른다. 터미널은 이 범위에서 제공하지 않는다.
+        features = [*INSIGHT]
+        if (settings.snmp_url or "").strip():
+            features.append("network")
+        if settings.signup_enabled:
+            features.append("signup")
+        if settings.resource_reservations_enabled:
+            features.append("resource_reservations")
+        is_llm = False
+    if settings.demo_chat_enabled:
+        features.append("demo_chat")
     return {
         "profile": "llm" if is_llm else "hpc",
         "product_name": "T-LLM Observability" if is_llm else "TSlurm Insight",
         "short_name": "T-LLM" if is_llm else "TSlurm",
-        "home_path": "/ops/vllm" if is_llm else "/ops/k8s",
+        "home_path": "/ops/vllm" if is_llm else
+            "/ops/server" if settings.monitoring_scope == "insight" else "/ops/k8s",
         "features": features,
     }
