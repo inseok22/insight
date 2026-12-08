@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 UID_NUMBER_START = 10005  # LDAP uidNumber 시작값
 
 from app.core.security import hash_password
+from app.models.signup_request import ExternalSignupRequest
 from app.models.user import ApprovalStatus, User
 from app.schemas.user import UserCreate
 
@@ -44,7 +45,8 @@ def get_user_by_id(db: Session, user_id: int) -> User | None:
     return db.scalar(stmt)
 
 
-def create_user(db: Session, payload: UserCreate) -> User:
+def create_user(db: Session, payload: UserCreate, *, commit: bool = True) -> User:
+    """commit=False 면 저장만 준비해 두고, 부르는 쪽이 다른 변경과 한 번에 확정한다."""
     existing = get_user_by_username(db, payload.username)
     if existing:
         if existing.approval_status == ApprovalStatus.DELETED:
@@ -65,6 +67,9 @@ def create_user(db: Session, payload: UserCreate) -> User:
         approval_status=ApprovalStatus.PENDING,
     )
     db.add(user)
+    if not commit:
+        db.flush()
+        return user
     db.commit()
     db.refresh(user)
     return user
@@ -92,12 +97,20 @@ def approve_user(db: Session, *, user_id: int, reviewed_by: str) -> User:
     return user
 
 
-def reject_user(db: Session, *, user_id: int) -> None:
+def reject_user(db: Session, *, user_id: int, reason: str | None = None) -> None:
     user = get_user_by_id(db, user_id)
     if not user:
         raise LookupError("사용자를 찾을 수 없습니다.")
     if user.approval_status != ApprovalStatus.PENDING:
         raise ValueError("이미 처리된 신청입니다.")
+    # 연동처가 접수한 신청이면 계정 행이 지워진 뒤에도 거절 결과를 조회할 수 있게 기록에 남긴다.
+    for request in db.scalars(select(ExternalSignupRequest).where(ExternalSignupRequest.user_id == user.id)):
+        request.user_id = None
+        request.rejected = True
+        # 거절된 신청자의 연락처는 더 쓸 일이 없으므로 남기지 않는다.
+        request.phone = None
+        request.rejection_reason = reason
+        request.reviewed_at = datetime.now(timezone.utc)
     db.delete(user)
     db.commit()
 

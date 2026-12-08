@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.db.base import AdminBase, UserBase
 from app.db.session import AdminSessionLocal, admin_engine, user_engine
-from app.models import admin, resource_reservation, user  # noqa: F401  # 모델 import로 metadata 등록
+from app.models import admin, resource_reservation, signup_request, user  # noqa: F401  # 모델 import로 metadata 등록
 from app.services.admin_service import ensure_initial_admin
 
 

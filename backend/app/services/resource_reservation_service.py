@@ -65,13 +65,15 @@ def receive_resource_reservation_request(
     db: Session,
     payload: object,
     source_hint: str | None = None,
+    extra_validation_messages: list[str] | None = None,
 ) -> ReservationCreateResult:
+    """extra_validation_messages: 접수 경로가 본문 밖에서 확인한 검증 오류(예: 승인되지 않은 계정)."""
     payload = _with_source_hint(payload, source_hint)
     existing = _find_existing_request(db, payload)
     if existing:
         return ReservationCreateResult(request=existing, duplicated=True)
 
-    request = _build_request(payload)
+    request = _build_request(payload, extra_validation_messages)
     db.add(request)
     try:
         db.commit()
@@ -700,10 +702,10 @@ def _find_existing_request(db: Session, payload: object) -> ResourceReservationR
     return db.execute(statement).scalars().first()
 
 
-def _build_request(payload: object) -> ResourceReservationRequest:
+def _build_request(payload: object, extra_messages: list[str] | None = None) -> ResourceReservationRequest:
     data = payload if isinstance(payload, dict) else {}
     schedule = data.get("schedule") if isinstance(data.get("schedule"), dict) else {}
-    messages: list[str] = []
+    messages: list[str] = list(extra_messages or [])
 
     source_system = _blank_to_none(_raw_text(data.get("sourceSystem")))
     external_ticket_id = _blank_to_none(_raw_text(data.get("externalTicketId")))

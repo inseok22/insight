@@ -87,7 +87,7 @@ def patch_user_approval(user_id: int, payload: UserApprovalPatch, current_admin:
             # 거절하면 신청 레코드가 지워지므로 메일에 쓸 값을 먼저 꺼내 둔다.
             user = get_user_by_id(db, user_id)
             recipient = (user.email, user.username, user.full_name) if user else None
-            reject_user(db, user_id=user_id)
+            reject_user(db, user_id=user_id, reason=payload.rejection_reason)
             email, username, full_name = recipient
             mail = send_mail(email, *signup_rejected_mail(
                 username=username, full_name=full_name, reason=payload.rejection_reason))

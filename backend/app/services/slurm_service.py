@@ -200,3 +200,13 @@ def end_slurm_reservation_now(reservation_name: str) -> SlurmCallResult:
 
 def delete_slurm_reservation(reservation_name: str) -> SlurmCallResult:
     return _call_slurm("DELETE", f"reservation/{quote(reservation_name, safe='')}")
+
+
+def list_slurm_nodes() -> SlurmCallResult:
+    """노드별 CPU·메모리·GRES 현황 (GET /nodes/)."""
+    return _call_slurm("GET", "nodes/")
+
+
+def list_slurm_partitions() -> SlurmCallResult:
+    """파티션 목록과 상태 (GET /partitions/)."""
+    return _call_slurm("GET", "partitions/")

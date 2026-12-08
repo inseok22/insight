@@ -23,6 +23,7 @@ from app.core.security import hash_password
 from app.db.session import get_admin_db, get_user_db
 from app.dependencies.auth import get_current_admin_user
 from app.models.resource_reservation import ResourceReservationRequest
+from app.models.signup_request import ExternalSignupRequest
 from app.models.user import ApprovalStatus, User
 from app.services import mail_service
 from app.services.lsc_sync import LscSyncResult
@@ -88,12 +89,17 @@ class ResultMailTest(unittest.TestCase):
                                     connect_args={"check_same_thread": False})
         self.addCleanup(self.engine.dispose)
         User.__table__.create(self.engine)
+        ExternalSignupRequest.__table__.create(self.engine)
         ResourceReservationRequest.__table__.create(self.engine)
         with Session(self.engine) as db:
             db.add(User(id=1, username="waiting01", password_hash=hash_password("seed-only-Password1!", "ssha"),
                         surname="최", given_name="대기", full_name="최대기", email="waiting01@example.test"))
             db.add(User(id=2, username="nomail01", password_hash=hash_password("seed-only-Password1!", "ssha"),
                         surname="무", given_name="메일", full_name="무메일"))
+            # 포탈 예약 접수는 승인된 계정의 아이디만 받는다.
+            db.add(User(id=3, username="tester02", password_hash=hash_password("seed-only-Password1!", "ssha"),
+                        surname="예", given_name="약", full_name="예약", email="tester02@example.test",
+                        approval_status="approved"))
             db.add(ResourceReservationRequest(
                 id=1, source_system="TD", external_ticket_id="T-1", requester_username="tester01",
                 notification_email="tester01@example.test", title="학습 예약", slurm_partition="gpu_part",
