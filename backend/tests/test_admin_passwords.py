@@ -281,7 +281,7 @@ class AdminMigrationTest(unittest.TestCase):
         self.assertEqual(self.persisted_admin(admin.id).password_hash, before)
 
     def test_desk_user_creation_still_stores_ssha(self):
-        user = create_user(self.db, UserCreate(username="desk-user", password=PASSWORD,
+        user = create_user(self.db, UserCreate(username="deskuser", password=PASSWORD,
                                               surname="테스트", given_name="사용자",
                                               email="desk-user@example.test", phone="010-1234-5678"))
         with Session(self.engine) as fresh:

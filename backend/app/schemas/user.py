@@ -8,8 +8,9 @@ from app.models.user import ApprovalStatus
 from app.services.mail_service import valid_mail_address
 from app.utils.timezone import to_kst_iso_system
 
-# LDAP uid / POSIX 계정명 규칙: 소문자로 시작, 소문자·숫자·-·_ 만, 3~32자
-USERNAME_PATTERN = r"^[a-z][a-z0-9_-]{2,31}$"
+# Desk 아이디(LDAP uid / POSIX 계정명) 규칙: 영문 소문자·숫자만, 3~20자. 숫자로만 된 이름이 UID 로 오인되지
+# 않도록 첫 글자는 영문 소문자로 둔다. 새로 만드는 계정에만 적용하고 이미 있는 계정은 그대로 둔다.
+USERNAME_PATTERN = r"^[a-z][a-z0-9]{2,19}$"
 
 # 그룹 라벨 → LDAP gidNumber 매핑 (현재는 tslurm만)
 GROUP_GID_MAP: dict[str, int] = {"tslurm": 10002}

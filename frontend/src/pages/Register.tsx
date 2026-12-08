@@ -92,15 +92,15 @@ export default function Register() {
                     requiredMark="optional"
                     autoComplete="off"
                 >
-                    {/* 아이디 (LDAP uid → 소문자/숫자/-/_ 만, 소문자로 시작) */}
+                    {/* 아이디 (LDAP uid → 영문 소문자·숫자 3~20자, 첫 글자는 영문) */}
                     <Form.Item
                         label="아이디"
                         name="username"
                         rules={[
                             { required: true, message: '아이디를 입력해 주세요.' },
                             {
-                                pattern: /^[a-z][a-z0-9_-]{2,31}$/,
-                                message: '소문자로 시작, 소문자·숫자·-·_ 만, 3~32자 (공백/대문자/한글 불가)',
+                                pattern: /^[a-z][a-z0-9]{2,19}$/,
+                                message: '영문 소문자로 시작하는 3~20자의 영문 소문자와 숫자만 사용 가능합니다.',
                             },
                         ]}
                     >

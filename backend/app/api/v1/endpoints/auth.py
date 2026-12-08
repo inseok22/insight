@@ -19,7 +19,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 AdminDbDep = Annotated[Session, Depends(get_admin_db)]
 # 가입신청 본문에는 비밀번호가 있어 검증 오류에 입력값이 되돌아가지 않도록 고정 문구로 응답한다.
 register_router = APIRouter(route_class=fixed_validation_message_route(
-    "입력값을 확인해 주세요. 아이디는 소문자로 시작하는 3~32자(소문자·숫자·-·_), 비밀번호는 8~128자, "
+    "입력값을 확인해 주세요. 아이디는 영문 소문자로 시작하는 3~20자의 영문 소문자와 숫자, 비밀번호는 8~128자, "
     "이메일과 연락처(010-0000-0000)는 필수입니다."))
 UserDbDep = Annotated[Session, Depends(get_user_db)]
 
