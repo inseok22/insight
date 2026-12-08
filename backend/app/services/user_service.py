@@ -40,6 +40,14 @@ def list_users(
     return list(db.scalars(stmt).all())
 
 
+def signup_origins(db: Session, user_ids: list[int]) -> dict[int, ExternalSignupRequest]:
+    """연동처 API 로 접수된 계정의 신청 기록을 계정 번호별로 돌려준다. Desk 에서 직접 가입한 계정은 빠진다."""
+    if not user_ids:
+        return {}
+    requests = db.scalars(select(ExternalSignupRequest).where(ExternalSignupRequest.user_id.in_(user_ids)))
+    return {request.user_id: request for request in requests}
+
+
 def get_user_by_id(db: Session, user_id: int) -> User | None:
     stmt = select(User).where(User.id == user_id)
     return db.scalar(stmt)

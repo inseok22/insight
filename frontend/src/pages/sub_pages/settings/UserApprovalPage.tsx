@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Descriptions, Input, Modal, Space, Table, Tag, Typography, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { formatKstDateTime } from '../../../utils/time';
+import SignupSourceTag from '../../../components/SignupSourceTag';
+import { signupSourceFilters } from '../../../utils/signupSource';
 
 type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 
@@ -22,6 +24,8 @@ type UserRow = {
   reviewed_at?: string | null;
   reviewed_by?: string | null;
   rejection_reason?: string | null;
+  signup_source?: string | null;
+  external_user_id?: string | null;
 };
 
 type ListParams = {
@@ -200,6 +204,13 @@ export default function UserApprovalPage() {
       render: (value?: string | null) => value || '-',
     },
     {
+      title: '신청 경로',
+      key: 'signup_source',
+      width: 120,
+      render: (_: unknown, record: UserRow) => <SignupSourceTag origin={record} />,
+      ...signupSourceFilters(rows),
+    },
+    {
       title: '상태',
       dataIndex: 'approval_status',
       key: 'approval_status',
@@ -293,6 +304,10 @@ export default function UserApprovalPage() {
           <Descriptions.Item label="이메일">{selectedRecord?.email || '-'}</Descriptions.Item>
           <Descriptions.Item label="연락처">{selectedRecord?.phone || '-'}</Descriptions.Item>
           <Descriptions.Item label="소속">{selectedRecord?.affiliation || '-'}</Descriptions.Item>
+          <Descriptions.Item label="신청 경로">
+            <SignupSourceTag origin={selectedRecord} />
+            {selectedRecord?.external_user_id ? `회원 번호 ${selectedRecord.external_user_id}` : ''}
+          </Descriptions.Item>
           <Descriptions.Item label="상태">
             {renderStatusTag(selectedRecord?.approval_status)}
           </Descriptions.Item>

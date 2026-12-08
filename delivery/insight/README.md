@@ -109,17 +109,25 @@ LSC를 붙이면 승인 즉시 OpenLDAP 계정이 만들어집니다. 기본은 
 
 ### 외부 연동 API
 
-포탈 같은 다른 시스템이 자원 예약을 넣고 결과를 조회할 때 쓰는 경로입니다. 기존 Desk 연동(`/api/external/td/`, `TD_API_KEY`)은 그대로 동작합니다.
+포탈 같은 다른 시스템이 가입과 자원 예약을 신청하고, 결과와 자원 현황을 조회할 때 쓰는 경로입니다. 항목별 형식은 연동 API 정의서(v1.2)에 있습니다. 기존 Desk 연동(`/api/external/td/`, `TD_API_KEY`)은 그대로 동작합니다.
 
 | 호출 | 내용 |
 |---|---|
 | `POST /api/external/v1/resource-reservation-requests` | 예약 요청 접수 |
 | `GET /api/external/v1/resource-reservation-requests/{requestId}` | 요청 하나의 상태 조회 |
 | `GET /api/external/v1/resource-reservation-requests` | 자기 요청 목록 (`externalTicketId`, `status`, `limit`, `offset`) |
+| `POST /api/external/v1/signup-requests` | 가입 신청 접수 (Desk 가입신청으로 들어가고 승인은 가입 승인 화면에서 합니다) |
+| `GET /api/external/v1/signup-requests/{signupRequestId}` | 가입 신청 하나의 상태 조회 |
+| `GET /api/external/v1/signup-requests` | 자기 가입 신청 목록 (`externalUserId`, `username`, `status`, `limit`, `offset`) |
+| `GET /api/external/v1/resources` | 파티션·노드별 CPU·메모리·GPU 현황 |
+| `GET /api/external/v1/reservations` | 진행 중·예정 예약의 시간대와 자원 |
 
 - 연동처마다 키를 따로 발급해 `runtime/site.env`의 `EXTERNAL_API_KEYS=이름=키,이름=키`에 적습니다. 키는 `openssl rand -hex 24`처럼 24자 이상으로 만들고, 호출할 때 `X-API-Key` 헤더(또는 `Authorization: Bearer`)로 보냅니다.
 - 이름이 그 연동처의 출처(`sourceSystem`)가 됩니다. 연동처는 자기가 접수한 요청만 조회할 수 있고, 관리자 메모·처리자·Slurm 오류 원문은 응답에 나가지 않습니다.
-- 통신은 Insight의 HTTPS 8443 포트 하나만 쓰며, `RESOURCE_RESERVATIONS_ENABLED=false`이면 전부 차단됩니다.
+- 통신은 Insight의 HTTPS 8443 포트 하나만 쓰며, `RESOURCE_RESERVATIONS_ENABLED=false`이면 예약·자원 현황 호출이, `SIGNUP_ENABLED=false`이면 가입 신청 호출이 차단됩니다.
+- 연동처가 보낸 예약 요청의 `requesterUsername`은 가입이 승인된 계정이어야 합니다. 아니면 "검증 실패"로 접수되어 승인할 수 없습니다. Desk 경로에는 이 확인을 하지 않습니다.
+- 연동처로 들어온 가입과 예약은 관리자 화면 목록의 "신청 경로" 칸에 연동처 이름으로 표시됩니다.
+- 자원 현황은 Slurm(slurmrestd)에서 읽습니다. 처음 연결한 뒤 `resources` 응답의 CPU·GPU 수를 `sinfo` 결과와 한 번 대조해 주세요.
 - 연동처 이름을 바꾸면 이전 이름으로 접수된 요청은 조회되지 않습니다.
 - 접수 본문의 `notificationEmail`(결과를 받을 주소)은 필수입니다. 없거나 주소 형식이 아니면 `400`으로 거절하고 저장하지 않습니다. 기존 Desk 경로는 접수는 하되 "검증 실패"로 남깁니다.
 - 조회 응답에는 `notificationEmail`과 메일 발송 결과 `notificationStatus`(`SENT`·`FAILED`·`SKIPPED`, 아직 보낼 일이 없었으면 `null`)가 들어갑니다. 예약을 삭제(회수)한 요청의 상태는 `CANCELLED`이고 `cancellationReason`, `cancelledAt`이 함께 나갑니다.
@@ -167,6 +175,7 @@ MAIL_FROM=<보내는 주소>
 - 삭제하면 승인 때와 같은 LSC 명령이 실행되어 OpenLDAP 계정이 지워지고 Desk 로그인이 막힙니다. LSC 동기화 명령에 정리(clean) 단계(`lsc ... -c userSync`)가 들어 있어야 지워지므로, 현장의 `lsc-sync-now.sh`에서 확인합니다. LSC가 꺼져 있거나 실패하면 화면에 그 사실이 표시되며, OpenLDAP에서 직접 지워야 합니다.
 - DB의 행은 지우지 않고 "삭제됨"으로 남깁니다. 그래서 그 아이디와 UID는 다른 사람에게 다시 발급되지 않고, 같은 아이디로는 다시 가입할 수 없습니다. 연락처와 비밀번호 해시는 지우고 이름·이메일·소속·삭제자·삭제 시각·사유는 남깁니다.
 - **홈 폴더는 지워지지 않습니다.** 필요하면 Desk 서버에서 직접 지웁니다. Slurm 계정(`sacctmgr`)을 따로 등록해 쓰는 현장이면 그것도 직접 지웁니다.
+  - Slurm 계정을 자동으로 지우려면, 리눅스 계정이 없어진 Slurm 사용자를 지우는 스크립트를 현장에서 만들어 `LSC_SYNC_COMMAND` 맨 뒤에 붙입니다. 이 스크립트는 LDAP 조회가 잠깐 실패했을 때 모든 사용자를 지우지 않도록 한 번에 지우는 수를 제한하고, 항상 0으로 끝나야 합니다(0이 아니면 화면에 "LSC 동기화 실패"로 표시됩니다).
 - 승인 대기·처리 중·생성 실패 상태의 예약 신청이나 아직 끝나지 않은 예약이 있으면 삭제를 거부합니다. 자원 예약 화면에서 예약을 삭제하거나 신청을 거절한 뒤 다시 시도합니다.
 - 실행·대기 중인 Slurm 작업이 있으면 작업 수를 보여 주고, 한 번 더 확인해야 작업을 강제 종료한 뒤 계정을 지웁니다. Slurm에 연결하지 못해 작업을 확인할 수 없으면 삭제하지 않습니다. Slurm 연동 계정(`SLURM_REST_USER_NAME`)이 아예 없는 구성에서는 작업을 확인하지 않고 지우며 화면에 그 사실을 알립니다.
 - 처음 올릴 때 `users` 표에 `deleted_at`, `deleted_by`, `deletion_reason` 열이 추가되고 승인 상태 값에 `deleted`가 더해집니다.

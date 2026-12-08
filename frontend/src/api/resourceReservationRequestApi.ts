@@ -47,6 +47,7 @@ export interface ResourceReservationRequest {
   requestedCpuCores: number | null;
   requestedMemoryGb: number | null;
   requestedGpuNodes: number | null;
+  sourceSystem?: string | null;
   requestedGpuCount?: number | null;
   requestedDiskGb?: number | null;
   startAt: string | null;

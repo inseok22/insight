@@ -60,6 +60,8 @@ class ReservationAuditLogResponse(BaseModel):
 
 class ResourceReservationRequestResponse(BaseModel):
     id: str
+    # 접수한 곳. Desk 웹훅은 OOD, 연동처 API 는 그 연동처 이름(예: axportal).
+    sourceSystem: str | None = None
     externalTicketId: str
     status: str
     validationStatus: str
@@ -151,6 +153,8 @@ class SlurmReservationItem(BaseModel):
     cpuCores: int | None
     memoryGb: int | None
     gpuNodeCount: int | None
+    # GPU 장 수. Insight 요청이면 신청 값, 아니면 Slurm TRES 의 gres/gpu.
+    gpuCount: int | None = None
     nodeList: str | None
     tres: str | None
     comment: str | None

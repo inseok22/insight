@@ -20,6 +20,7 @@ export interface ResourceReservation {
   cpuCores: number | null;
   memoryGb: number | null;
   gpuNodeCount: number | null;
+  gpuCount?: number | null;
   nodeList: string | null;
   tres: string | null;
   comment: string | null;

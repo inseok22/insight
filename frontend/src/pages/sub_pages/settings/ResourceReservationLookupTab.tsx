@@ -66,23 +66,16 @@ function renderSourceTag(source: ReservationSource) {
 }
 
 function formatResource(record: ResourceReservation) {
-  if (record.partitionType === 'GPU' && record.gpuNodeCount !== null) {
+  const parts = [
+    record.cpuCores ? `${record.cpuCores}C` : null,
+    record.gpuCount ? `GPU ${record.gpuCount}` : null,
+    record.memoryGb ? `${record.memoryGb}GB` : null,
+  ].filter(Boolean);
+  // 예전 형식(GPU 노드 수만 있는 예약)도 알아볼 수 있게 남긴다.
+  if (!parts.length && record.partitionType === 'GPU' && record.gpuNodeCount !== null) {
     return `GPU Node ${record.gpuNodeCount}`;
   }
-
-  if (record.cpuCores !== null && record.memoryGb !== null) {
-    return `${record.cpuCores}C / ${record.memoryGb}GB`;
-  }
-
-  if (record.cpuCores !== null) {
-    return `${record.cpuCores}C`;
-  }
-
-  if (record.memoryGb !== null) {
-    return `${record.memoryGb}GB`;
-  }
-
-  return '-';
+  return parts.length ? parts.join(' / ') : '-';
 }
 
 function valueOrDash(value?: string | number | null) {
@@ -429,7 +422,7 @@ export default function ResourceReservationLookupTab() {
             <Descriptions.Item label="사용 시간">{selectedReservation.durationText}</Descriptions.Item>
             <Descriptions.Item label="CPU">{valueOrDash(selectedReservation.cpuCores)}</Descriptions.Item>
             <Descriptions.Item label="Memory">{selectedReservation.memoryGb !== null ? `${selectedReservation.memoryGb}GB` : '-'}</Descriptions.Item>
-            <Descriptions.Item label="GPU Node">{valueOrDash(selectedReservation.gpuNodeCount)}</Descriptions.Item>
+            <Descriptions.Item label="GPU">{valueOrDash(selectedReservation.gpuCount)}</Descriptions.Item>
             <Descriptions.Item label="Node List">{valueOrDash(selectedReservation.nodeList)}</Descriptions.Item>
             <Descriptions.Item label="TRES">{valueOrDash(selectedReservation.tres)}</Descriptions.Item>
             <Descriptions.Item label="Comment">{valueOrDash(selectedReservation.comment)}</Descriptions.Item>

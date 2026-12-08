@@ -266,6 +266,9 @@ def _build_slurm_reservation_item(
     else:
         cpu_cores, memory_gb = _parse_tres_cpu_mem(tres)
         gpu_node_count = node_count if partition_type == "GPU" else None
+    gpu_count = db_req.requested_gpu_count if db_req and db_req.requested_gpu_count is not None else None
+    if gpu_count is None:
+        gpu_count = tres_count(tres or "", "gres/gpu")
 
     requester = db_req.requester_username if (db_req and db_req.requester_username) else (users[0] if users else "")
     title = db_req.title if (db_req and db_req.title) else name
@@ -288,6 +291,7 @@ def _build_slurm_reservation_item(
         cpuCores=cpu_cores,
         memoryGb=memory_gb,
         gpuNodeCount=gpu_node_count,
+        gpuCount=gpu_count,
         nodeList=_blank_to_none(_raw_text(raw.get("node_list"))),
         tres=tres,
         comment=_blank_to_none(_raw_text(raw.get("comment"))),
@@ -356,6 +360,18 @@ def _parse_tres_cpu_mem(tres: str | None) -> tuple[int | None, int | None]:
         elif item.startswith("mem="):
             mem = _parse_mem_to_gb(item[4:].strip())
     return cpu, mem
+
+
+def tres_count(tres: str, name: str) -> int | None:
+    """"cpu=20,gres/gpu=1" 에서 이름이 name 이거나 name: 으로 시작하는 항목의 합. TRES 가 없으면 None."""
+    if not tres:
+        return None
+    total = 0
+    for item in tres.split(","):
+        key, _, value = item.strip().partition("=")
+        if (key == name or key.startswith(name + ":")) and value.isdigit():
+            total += int(value)
+    return total
 
 
 def _parse_mem_to_gb(raw: str) -> int | None:
@@ -859,6 +875,7 @@ def _apply_slurm_payload(
 def _to_list_item(request: ResourceReservationRequest) -> ResourceReservationRequestResponse:
     return ResourceReservationRequestResponse(
         id=str(request.id),
+        sourceSystem=request.source_system,
         externalTicketId=request.external_ticket_id or "",
         status=request.status,
         validationStatus=request.validation_status,

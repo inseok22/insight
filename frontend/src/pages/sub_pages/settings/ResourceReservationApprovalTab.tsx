@@ -31,6 +31,7 @@ import {
 } from '../../../api/resourceReservationRequestApi';
 import { formatKstDateTime } from '../../../utils/time';
 import ReservationCancelModal, { type ReservationCancelTarget } from './ReservationCancelModal';
+import { signupSourceLabel } from '../../../utils/signupSource';
 import './ResourceReservationPage.css';
 
 type RequestStatusFilter = ReservationRequestStatus | 'OPEN' | 'ALL';
@@ -294,6 +295,13 @@ export default function ResourceReservationApprovalTab() {
       dataIndex: 'externalTicketId',
       key: 'externalTicketId',
       width: 100,
+    },
+    {
+      title: '신청 경로',
+      dataIndex: 'sourceSystem',
+      key: 'sourceSystem',
+      width: 100,
+      render: (value?: string | null) => <Tag color={signupSourceLabel(value) === 'Desk' ? 'default' : 'blue'}>{signupSourceLabel(value)}</Tag>,
     },
     {
       title: '신청 제목',

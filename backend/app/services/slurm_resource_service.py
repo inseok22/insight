@@ -18,6 +18,7 @@ from app.services.resource_reservation_service import (
     _raw_text,
     _slurm_epoch_to_kst,
     _slurm_number,
+    tres_count,
 )
 from app.services.slurm_service import list_slurm_nodes, list_slurm_partitions, list_slurm_reservations
 from app.utils.timezone import now_kst
@@ -85,8 +86,8 @@ def read_external_reservation_slots(db: Session, *, source_system: str) -> Exter
             startAt=start.isoformat(timespec="seconds"),
             endAt=end.isoformat(timespec="seconds"),
             state=state,
-            cpus=_tres_count(tres, "cpu"),
-            gpus=_tres_count(tres, "gres/gpu") if tres else None,
+            cpus=tres_count(tres, "cpu"),
+            gpus=tres_count(tres, "gres/gpu") if tres else None,
             mine=mine,
             requestId=str(request.id) if mine else None,
             reservationName=name if mine else None)))
@@ -145,18 +146,6 @@ def _gres_gpus(gres: str | None) -> tuple[int, str | None]:
         if len(parts) >= 3 and kind is None:
             kind = parts[1]
     return total, kind
-
-
-def _tres_count(tres: str, name: str) -> int | None:
-    """"cpu=20,gres/gpu=1" 에서 이름이 name 이거나 name: 으로 시작하는 항목의 합. TRES 가 없으면 None."""
-    if not tres:
-        return None
-    total = 0
-    for item in tres.split(","):
-        key, _, value = item.strip().partition("=")
-        if (key == name or key.startswith(name + ":")) and value.isdigit():
-            total += int(value)
-    return total
 
 
 def _partition_state(raw: dict) -> str:

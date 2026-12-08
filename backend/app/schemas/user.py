@@ -86,6 +86,10 @@ class UserAdminRead(UserRead):
     deleted_at: datetime | None = None
     deleted_by: str | None = None
     deletion_reason: str | None = None
+    # 연동처 API 로 접수된 가입이면 그 연동처 이름(예: axportal)과 연동처의 회원 번호. Desk 화면에서 직접
+    # 가입했거나 관리자가 만든 계정이면 둘 다 없다.
+    signup_source: str | None = None
+    external_user_id: str | None = None
 
     @field_serializer("reviewed_at", "deleted_at")
     def serialize_reviewed_at(self, value: datetime | None) -> str | None:

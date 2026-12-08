@@ -8,7 +8,8 @@ from app.api.validation import fixed_validation_message_route
 from app.db.session import get_user_db
 from app.dependencies.auth import AdminDbDep, AdminUserDep
 from app.dependencies.features import require_feature
-from app.models.user import ApprovalStatus
+from app.models.signup_request import ExternalSignupRequest
+from app.models.user import ApprovalStatus, User
 from app.schemas.auth import MessageResponse
 from app.schemas.user import (
     UserAdminRead, UserApprovalPatch, UserCreate, UserDeleteRequest, UserDeleteResponse, UserPasswordChange,
@@ -21,6 +22,7 @@ from app.services.mail_service import (
 from app.services.resource_reservation_service import count_open_reservation_requests
 from app.services.slurm_service import cancel_slurm_job, list_active_slurm_jobs_of_user, slurm_rest_configured
 from app.services.user_service import (
+    signup_origins,
     LDAP_PROFILE_FIELDS, approve_user, change_user_password, create_user, delete_user, get_user_by_id, list_users,
     reject_user, update_user_profile,
 )
@@ -53,7 +55,9 @@ def read_users(
     q: str | None = Query(default=None, max_length=100),
     is_active: bool | None = Query(default=None),
 ) -> list[UserAdminRead]:
-    return list_users(db, approval_status=approval_status, q=q, is_active=is_active)
+    users = list_users(db, approval_status=approval_status, q=q, is_active=is_active)
+    origins = signup_origins(db, [user.id for user in users])
+    return [_admin_read(user, origins.get(user.id)) for user in users]
 
 
 @router.get("/{user_id}", response_model=UserAdminRead)
@@ -61,7 +65,16 @@ def read_user_detail(user_id: int, _: AdminUserDep, db: UserDbDep) -> UserAdminR
     user = get_user_by_id(db, user_id)
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="사용자를 찾을 수 없습니다.")
-    return user
+    return _admin_read(user, signup_origins(db, [user.id]).get(user.id))
+
+
+def _admin_read(user: User, origin: ExternalSignupRequest | None) -> UserAdminRead:
+    data = UserAdminRead.model_validate(user)
+    # 계정 번호가 같아도 아이디가 다르면 그 계정의 신청 기록이 아니다.
+    if origin is not None and origin.username == user.username:
+        data.signup_source = origin.source_system
+        data.external_user_id = origin.external_user_id
+    return data
 
 
 @router.patch("/{user_id}/approval", response_model=MessageResponse)

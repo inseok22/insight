@@ -1,6 +1,7 @@
 """Portal API v1.2: signup requests, the approved-account check on reservations, and resource status."""
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -11,8 +12,10 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.api.external import td, v1, v1_signup
+from app.api.v1.endpoints import users as admin_users
 from app.core.config import Settings
 from app.db.session import get_admin_db, get_user_db
+from app.dependencies.auth import get_current_admin_user
 from app.models.resource_reservation import ResourceReservationRequest
 from app.models.signup_request import ExternalSignupRequest
 from app.models.user import User
@@ -58,8 +61,10 @@ class PortalApiTest(unittest.TestCase):
         app = FastAPI()
         for router in (v1.router, v1_signup.router, td.router):
             app.include_router(router, prefix="/api")
+        app.include_router(admin_users.router, prefix="/api/v1")
         app.dependency_overrides[get_admin_db] = database
         app.dependency_overrides[get_user_db] = database
+        app.dependency_overrides[get_current_admin_user] = lambda: SimpleNamespace(username="operator")
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.portal = {"X-API-Key": PORTAL_KEY}
@@ -222,6 +227,22 @@ class PortalApiTest(unittest.TestCase):
         self.assertEqual(self.client.get(SIGNUPS, headers=self.portal).status_code, 403)
         self.assertIsNone(self.account())
 
+    def test_admin_user_list_shows_which_accounts_came_through_the_portal(self):
+        self.signup()
+        with Session(self.engine) as db:
+            db.add(User(username="deskuser", password_hash="{SSHA}test-only", surname="데", given_name="스크",
+                        full_name="데스크", email="deskuser@example.test"))
+            db.commit()
+        rows = {row["username"]: row for row in self.client.get("/api/v1/users").json()}
+        self.assertEqual((rows["user3"]["signup_source"], rows["user3"]["external_user_id"]), ("axportal", "AX-USER-1"))
+        self.assertEqual((rows["deskuser"]["signup_source"], rows["deskuser"]["external_user_id"]), (None, None))
+        detail = self.client.get(f"/api/v1/users/{rows['user3']['id']}").json()
+        self.assertEqual((detail["signup_source"], detail["external_user_id"]), ("axportal", "AX-USER-1"))
+        # Still shown after approval, when the account moves to the user management list.
+        self.approve()
+        approved = self.client.get("/api/v1/users", params={"approval_status": "approved"}).json()
+        self.assertEqual([(row["username"], row["signup_source"]) for row in approved], [("user3", "axportal")])
+
     # ---- reservations need an approved account ----------------------------------------------------------
 
     def test_portal_reservation_is_accepted_only_for_an_approved_account(self):
@@ -239,6 +260,30 @@ class PortalApiTest(unittest.TestCase):
         with Session(self.engine) as db:
             user_service.delete_user(db, user_id=self.account().id, deleted_by="operator", reason="퇴사")
         self.assertEqual(reserve("AX-4"), ("VALIDATION_FAILED", [v1.UNAPPROVED_ACCOUNT]))
+
+    def test_admin_lists_show_where_a_reservation_came_from_and_its_gpu_count(self):
+        from app.services import resource_reservation_service as reservations
+
+        self.signup()
+        self.approve()
+        self.client.post(RESERVATION_REQUESTS, headers=self.portal, json=reservation_body())
+        self.client.post("/api/external/td/resource-reservation-requests", headers={"X-TD-API-KEY": DESK_KEY},
+                         json=reservation_body(externalTicketId="OOD-2027-BBBBBB", sourceSystem="OOD"))
+        with Session(self.engine) as db:
+            listed = reservations.list_resource_reservation_requests(db).items
+            self.assertEqual(sorted(item.sourceSystem for item in listed), ["OOD", "axportal"])
+            row = db.scalar(select(ResourceReservationRequest).where(
+                ResourceReservationRequest.source_system == "axportal"))
+            row.slurm_reservation_name = "AX-1"
+            db.commit()
+            by_name = reservations._index_reserved_requests(db)
+            now = reservations.now_kst()
+            mine = reservations._build_slurm_reservation_item({"name": "AX-1", "tres": "cpu=16"}, by_name, now, 0)
+            manual = reservations._build_slurm_reservation_item(
+                {"name": "manual", "tres": "cpu=8,gres/gpu:h200=2"}, by_name, now, 1)
+            plain = reservations._build_slurm_reservation_item({"name": "plain", "tres": "cpu=8"}, by_name, now, 2)
+        # Insight requests show what was asked for; other reservations show what Slurm holds.
+        self.assertEqual((mine.gpuCount, manual.gpuCount, plain.gpuCount), (1, 2, 0))
 
     def test_account_check_is_only_for_the_portal_path_with_signup_enabled(self):
         # The Desk webhook keeps working for accounts that were never registered through Insight.

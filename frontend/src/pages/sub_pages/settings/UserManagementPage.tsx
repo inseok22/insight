@@ -5,6 +5,8 @@ import { useNavigate } from 'react-router-dom';
 import { clearAuthStorage } from '../../../utils/auth';
 import { PHONE_MESSAGE, PHONE_PATTERN, formatPhone } from '../../../utils/phone';
 import { formatKstDateTime } from '../../../utils/time';
+import SignupSourceTag from '../../../components/SignupSourceTag';
+import { signupSourceFilters } from '../../../utils/signupSource';
 import UserDeleteModal from './UserDeleteModal';
 
 type UserRow = {
@@ -22,6 +24,8 @@ type UserRow = {
   updated_at: string;
   reviewed_at?: string | null;
   reviewed_by?: string | null;
+  signup_source?: string | null;
+  external_user_id?: string | null;
 };
 
 // 관리자가 고칠 수 있는 항목. 아이디·UID·그룹은 백엔드도 받지 않는다.
@@ -168,6 +172,11 @@ export default function UserManagementPage() {
     { title: '이름', dataIndex: 'full_name', key: 'full_name', width: 140, render: (value?: string | null) => value || '-' },
     { title: '아이디', dataIndex: 'username', key: 'username', width: 150 },
     { title: '소속', dataIndex: 'affiliation', key: 'affiliation', width: 180, render: (value?: string | null) => value || '-' },
+    {
+      title: '신청 경로', key: 'signup_source', width: 120,
+      render: (_: unknown, record: UserRow) => <SignupSourceTag origin={record} />,
+      ...signupSourceFilters(rows),
+    },
     { title: '이메일', dataIndex: 'email', key: 'email', render: (value?: string | null) => value || '-' },
     { title: '연락처', dataIndex: 'phone', key: 'phone', width: 150, render: (value?: string | null) => value || '-' },
     { title: 'UID', dataIndex: 'uid_number', key: 'uid_number', width: 100, render: (value?: number | null) => value ?? '-' },
@@ -220,6 +229,10 @@ export default function UserManagementPage() {
           <Descriptions.Item label="아이디">{selected?.username}</Descriptions.Item>
           <Descriptions.Item label="UID">{selected?.uid_number ?? '-'}</Descriptions.Item>
           <Descriptions.Item label="그룹">{selected?.group_name || '-'}</Descriptions.Item>
+          <Descriptions.Item label="신청 경로">
+            <SignupSourceTag origin={selected} />
+            {selected?.external_user_id ? `회원 번호 ${selected.external_user_id}` : ''}
+          </Descriptions.Item>
           <Descriptions.Item label="신청일시">{formatKstDateTime(selected?.created_at)}</Descriptions.Item>
           <Descriptions.Item label="승인">
             {formatKstDateTime(selected?.reviewed_at)}{selected?.reviewed_by ? ` · ${selected.reviewed_by}` : ''}

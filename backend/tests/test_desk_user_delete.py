@@ -17,6 +17,7 @@ from app.core.security import hash_password, verify_password
 from app.db.session import get_admin_db, get_user_db
 from app.dependencies.auth import get_current_admin_user
 from app.models.resource_reservation import ResourceReservationRequest
+from app.models.signup_request import ExternalSignupRequest
 from app.models.user import ApprovalStatus, User
 from app.services.lsc_sync import LscSyncResult
 from app.services.mail_service import MailResult
@@ -35,6 +36,7 @@ class DeskUserDeleteTest(unittest.TestCase):
                                     connect_args={"check_same_thread": False})
         self.addCleanup(self.engine.dispose)
         User.__table__.create(self.engine)
+        ExternalSignupRequest.__table__.create(self.engine)
         ResourceReservationRequest.__table__.create(self.engine)
         with Session(self.engine) as db:
             db.add(User(id=1, username="tester01", password_hash=hash_password(PASSWORD, "ssha"),
