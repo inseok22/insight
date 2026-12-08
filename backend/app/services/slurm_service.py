@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 import json
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -23,40 +24,9 @@ class SlurmReservationQueryResult:
 
 
 def create_or_update_slurm_reservation(payload: dict[str, object]) -> SlurmReservationResult:
-    settings = get_settings()
-    if not settings.slurm_rest_user_name or not settings.slurm_rest_user_token:
-        return SlurmReservationResult(success=False, error="Slurm REST user name/token is not configured.")
-
-    base_url = settings.slurm_rest_base_url.rstrip("/")
-    api_version = settings.slurm_rest_api_version.strip("/")
-    url = f"{base_url}/slurm/{api_version}/reservation"
-    body = json.dumps(payload).encode("utf-8")
-    request = Request(
-        url,
-        data=body,
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "X-SLURM-USER-NAME": settings.slurm_rest_user_name,
-            "X-SLURM-USER-TOKEN": settings.slurm_rest_user_token,
-        },
-    )
-
-    try:
-        with urlopen(request, timeout=15) as response:
-            response_body = response.read().decode("utf-8")
-            return SlurmReservationResult(success=True, response_json=_decode_json_or_text(response_body))
-    except HTTPError as exc:
-        response_body = exc.read().decode("utf-8", errors="replace")
-        return SlurmReservationResult(
-            success=False,
-            response_json=_decode_json_or_text(response_body),
-            error=f"Slurm API returned HTTP {exc.code}: {response_body}",
-        )
-    except URLError as exc:
-        return SlurmReservationResult(success=False, error=f"Slurm API request failed: {exc.reason}")
-    except OSError as exc:
-        return SlurmReservationResult(success=False, error=f"Slurm API request failed: {exc}")
+    """예약 하나를 만든다(같은 이름이면 고친다). payload 는 예약 한 건이고 {"reservations": [...]} 로 감싸 보낸다."""
+    result = _call_slurm("POST", "reservations", {"reservations": [payload]})
+    return SlurmReservationResult(success=result.success, response_json=result.data, error=result.error)
 
 
 def list_slurm_reservations() -> SlurmReservationQueryResult:
@@ -131,35 +101,54 @@ FINISHED_JOB_STATES = frozenset({
 })
 
 
-def _call_slurm(method: str, path: str) -> SlurmCallResult:
-    """본문 없는 slurmrestd 호출. HTTP 200 이어도 응답의 errors 가 차 있으면 실패로 본다."""
+def slurm_error_messages(data: object) -> list[str]:
+    """slurmrestd 응답의 errors[].error 문구. "Requested nodes are busy" 처럼 사람이 읽을 수 있는 부분만 모은다."""
+    errors = data.get("errors") if isinstance(data, dict) else None
+    messages: list[str] = []
+    for item in errors if isinstance(errors, list) else []:
+        text = item.get("error") if isinstance(item, dict) else None
+        if isinstance(text, str) and text.strip() and text.strip() not in messages:
+            messages.append(text.strip())
+    return messages
+
+
+def _call_slurm(method: str, path: str, body: object | None = None) -> SlurmCallResult:
+    """slurmrestd 호출. HTTP 200 이어도 응답의 errors 가 차 있으면 실패로 본다.
+
+    오류 문구는 errors[].error 를 그대로 쓴다. 그 값이 없을 때만 HTTP 코드와 응답 원문을 남긴다.
+    """
     settings = get_settings()
     if not settings.slurm_rest_user_name or not settings.slurm_rest_user_token:
         return SlurmCallResult(success=False, error="Slurm REST user name/token is not configured.")
     base_url = settings.slurm_rest_base_url.rstrip("/")
     api_version = settings.slurm_rest_api_version.strip("/")
-    request = Request(
-        f"{base_url}/slurm/{api_version}/{path}",
-        method=method,
-        headers={
-            "X-SLURM-USER-NAME": settings.slurm_rest_user_name,
-            "X-SLURM-USER-TOKEN": settings.slurm_rest_user_token,
-        },
-    )
+    headers = {
+        "X-SLURM-USER-NAME": settings.slurm_rest_user_name,
+        "X-SLURM-USER-TOKEN": settings.slurm_rest_user_token,
+    }
+    data_bytes = None
+    if body is not None:
+        data_bytes = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = Request(f"{base_url}/slurm/{api_version}/{path}", data=data_bytes, method=method, headers=headers)
     try:
         with urlopen(request, timeout=15) as response:
             data = _decode_json_or_text(response.read().decode("utf-8"))
     except HTTPError as exc:
         response_body = exc.read().decode("utf-8", errors="replace")
-        return SlurmCallResult(success=False, data=_decode_json_or_text(response_body),
-                               error=f"Slurm API returned HTTP {exc.code}: {response_body}")
+        data = _decode_json_or_text(response_body)
+        messages = slurm_error_messages(data)
+        error = "; ".join(messages) if messages else f"Slurm API returned HTTP {exc.code}: {response_body[:1000]}"
+        return SlurmCallResult(success=False, data=data, error=error)
     except URLError as exc:
         return SlurmCallResult(success=False, error=f"Slurm API request failed: {exc.reason}")
     except OSError as exc:
         return SlurmCallResult(success=False, error=f"Slurm API request failed: {exc}")
     errors = data.get("errors") if isinstance(data, dict) else None
     if errors:
-        return SlurmCallResult(success=False, data=data, error=f"Slurm API returned errors: {json.dumps(errors, ensure_ascii=False)}")
+        messages = slurm_error_messages(data)
+        error = "; ".join(messages) if messages else f"Slurm API returned errors: {json.dumps(errors, ensure_ascii=False)}"
+        return SlurmCallResult(success=False, data=data, error=error)
     return SlurmCallResult(success=True, data=data)
 
 
@@ -198,6 +187,15 @@ def list_active_slurm_jobs_of_user(username: str) -> SlurmJobListResult:
 
 def cancel_slurm_job(job_id: int) -> SlurmCallResult:
     return _call_slurm("DELETE", f"job/{int(job_id)}")
+
+
+def end_slurm_reservation_now(reservation_name: str) -> SlurmCallResult:
+    """예약의 종료 시각을 지금으로 바꾼다. 진행 중인 예약은 바로 끝나고 그 안의 작업도 Slurm 이 끝낸다.
+
+    시작 전 예약은 종료 시각이 시작보다 앞서게 돼 오류가 난다. 그때는 delete_slurm_reservation 으로 지운다.
+    """
+    body = {"reservations": [{"name": reservation_name, "end_time": {"set": True, "number": int(time.time())}}]}
+    return _call_slurm("POST", "reservations", body)
 
 
 def delete_slurm_reservation(reservation_name: str) -> SlurmCallResult:

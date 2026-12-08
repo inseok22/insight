@@ -1,6 +1,6 @@
 # TSlurm Insight 자원 예약 연동 API 정의서 (v1)
 
-- 문서 기준: 2026-12-02, Insight 번들 `2026-12-01-r10`
+- 문서 기준: 2026-12-03, Insight 번들 `2026-12-01-r12`
 - 대상: 포탈 등 Insight에 자원 예약을 요청하고 결과를 조회하는 외부 시스템(이하 "연동처")
 
 ## 1. 개요
@@ -75,10 +75,12 @@ Authorization: Bearer <발급받은 키>
 | `notificationEmail` | 문자열 | **필수** | 처리 결과를 받을 이메일 주소 하나. 없거나 형식이 틀리면 `400`으로 거절됩니다. |
 | `title` | 문자열 | 필수 | 요청 제목. 관리자 화면과 결과 메일에 표시됩니다. |
 | `detail` | 문자열 | 선택 | 요청 설명. |
-| `partitionLabel` | 문자열 | 필수 | 자원 유형. `GPU`, `General`, `BigMem` 중 하나(대소문자 무관). |
-| `requestedGpuNodes` | 정수 | 조건부 | GPU 노드 수. `partitionLabel`이 `GPU`이면 필수. |
-| `requestedCpuCores` | 정수 | 조건부 | CPU 코어 수. `General`/`BigMem`이면 이 값과 `requestedMemoryGb` 중 하나 이상 필수. |
-| `requestedMemoryGb` | 정수 | 조건부 | 메모리(GB). 위와 같음. |
+| `partitionLabel` | 문자열 | 필수 | 자원 유형. `GPU`, `General`, `BigMem` 중 하나, 또는 Insight에 설정된 Slurm 파티션 이름(대소문자 무관). |
+| `requestedCpuCores` | 정수 | **필수** | 논리 CPU 수. 1 이상. 없거나 0이면 검증 오류("CPU 코어 수를 입력해야 합니다.")로 접수되고 Slurm으로 보내지 않습니다. |
+| `requestedMemoryGb` | 정수 또는 문자열 | **필수** | 메모리(GB). 1 이상. `30`과 `"30G"`를 모두 받습니다. 없거나 0이면 검증 오류("메모리를 입력해야 합니다."). |
+| `requestedGpuCount` | 정수 | 선택 | GPU 장 수. 0 이상, 없으면 0으로 봅니다. |
+| `requestedDiskGb` | 정수 또는 문자열 | 선택 | 디스크(GB). 0 이상. `100`과 `"100G"`를 모두 받습니다. 없거나 0이면 디스크 쿼터를 걸지 않습니다. |
+| `requestedGpuNodes` | 정수 | 사용 안 함 | 예전 형식의 GPU 노드 수. 받아서 저장만 하고 예약에는 쓰지 않습니다. 예약은 늘 노드 1대로 만듭니다. |
 | `schedule.year` | 정수 | 필수 | 시작 연도. |
 | `schedule.month` | 정수 | 필수 | 시작 월(1~12). |
 | `schedule.day` | 정수 | 필수 | 시작 일. |
@@ -102,7 +104,10 @@ curl --cacert ca.crt -X POST "https://<Insight 주소>:8443/api/external/v1/reso
     "title": "LLM 학습용 GPU 예약",
     "detail": "12월 2주차 학습",
     "partitionLabel": "GPU",
-    "requestedGpuNodes": 1,
+    "requestedCpuCores": 16,
+    "requestedGpuCount": 1,
+    "requestedMemoryGb": "30G",
+    "requestedDiskGb": "100G",
     "schedule": { "year": 2026, "month": 12, "day": 10, "hour": 9, "minute": 0, "durationText": "2d 4h" }
   }'
 ```
@@ -169,11 +174,14 @@ HTTP `200`
 | `slurmPartition` | 문자열 또는 null | 예약이 걸리는 Slurm 파티션 이름. |
 | `requestedCpuCores` | 정수 또는 null | 요청 CPU 코어 수. |
 | `requestedMemoryGb` | 정수 또는 null | 요청 메모리(GB). |
-| `requestedGpuNodes` | 정수 또는 null | 요청 GPU 노드 수. |
+| `requestedGpuNodes` | 정수 또는 null | 예전 형식의 GPU 노드 수. 새 요청에서는 null. |
+| `requestedGpuCount` | 정수 또는 null | 요청 GPU 장 수. |
+| `requestedDiskGb` | 정수 또는 null | 요청 디스크(GB). |
 | `startAt` | 문자열 또는 null | 예약 시작 시각(KST). |
 | `endAt` | 문자열 또는 null | 예약 종료 시각(KST). |
 | `durationMinutes` | 정수 또는 null | 사용 기간(분). |
 | `slurmReservationName` | 문자열 또는 null | Slurm 예약 이름. `status`가 `SLURM_RESERVED`일 때만 나옵니다. |
+| `slurmFailureMessage` | 문자열 또는 null | Slurm 예약 생성이 실패했을 때 Slurm이 돌려준 사유(예: `Requested nodes are busy` — 고를 자원이 없음). `SLURM_APPLY_FAILED`일 때만 나오며 신청자에게 그대로 보여 줄 수 있습니다. |
 | `rejectionReason` | 문자열 또는 null | 거절 사유. `REJECTED`일 때만 나옵니다. |
 | `cancellationReason` | 문자열 또는 null | 예약 삭제(회수) 사유. `CANCELLED`일 때만 나옵니다. |
 | `approvedAt` | 문자열 또는 null | 승인 시각. |
@@ -195,13 +203,16 @@ HTTP `200`
   "notificationStatus": "SENT",
   "partitionType": "GPU",
   "slurmPartition": "gpu",
-  "requestedCpuCores": null,
-  "requestedMemoryGb": null,
-  "requestedGpuNodes": 1,
+  "requestedCpuCores": 16,
+  "requestedMemoryGb": 30,
+  "requestedGpuNodes": null,
+  "requestedGpuCount": 1,
+  "requestedDiskGb": 100,
   "startAt": "2026-12-10T09:00:00+09:00",
   "endAt": "2026-12-12T13:00:00+09:00",
   "durationMinutes": 3120,
   "slurmReservationName": "AX-2026-000123",
+  "slurmFailureMessage": null,
   "rejectionReason": null,
   "cancellationReason": null,
   "approvedAt": "2026-12-02T16:10:05+09:00",

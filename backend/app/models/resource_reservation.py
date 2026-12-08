@@ -28,9 +28,15 @@ class ResourceReservationRequest(AdminBase):
     raw_cpu_cores: Mapped[str | None] = mapped_column(String(100), nullable=True)
     raw_memory_gb: Mapped[str | None] = mapped_column(String(100), nullable=True)
     raw_gpu_nodes: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    raw_gpu_count: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    raw_disk_gb: Mapped[str | None] = mapped_column(String(100), nullable=True)
     requested_cpu_cores: Mapped[int | None] = mapped_column(Integer, nullable=True)
     requested_memory_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 예전 형식의 GPU 노드 수. 지금은 예약을 늘 노드 1대로 만들고 이 값은 쓰지 않는다.
     requested_gpu_nodes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # GPU 장 수와 디스크(GB). 디스크는 Slurm 예약이 직접 확보하지 못해 comment 로만 넘긴다.
+    requested_gpu_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    requested_disk_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
     raw_year: Mapped[str | None] = mapped_column(String(20), nullable=True)
     raw_month: Mapped[str | None] = mapped_column(String(20), nullable=True)
     raw_day: Mapped[str | None] = mapped_column(String(20), nullable=True)

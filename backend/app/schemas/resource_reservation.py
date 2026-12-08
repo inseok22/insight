@@ -26,10 +26,15 @@ class ExternalReservationStatusResponse(BaseModel):
     requestedCpuCores: int | None
     requestedMemoryGb: int | None
     requestedGpuNodes: int | None
+    requestedGpuCount: int | None = None
+    requestedDiskGb: int | None = None
     startAt: str | None
     endAt: str | None
     durationMinutes: int | None
     slurmReservationName: str | None
+    # Slurm 예약 생성이 실패했을 때 slurmrestd 가 돌려준 errors[].error 문구(예: "Requested nodes are busy").
+    # 신청자에게 그대로 보여 줄 수 있는 부분만 담고, 응답 원문은 담지 않는다.
+    slurmFailureMessage: str | None = None
     rejectionReason: str | None
     cancellationReason: str | None
     approvedAt: str | None
@@ -68,6 +73,8 @@ class ResourceReservationRequestResponse(BaseModel):
     requestedCpuCores: int | None
     requestedMemoryGb: int | None
     requestedGpuNodes: int | None
+    requestedGpuCount: int | None = None
+    requestedDiskGb: int | None = None
     startAt: str | None
     endAt: str | None
     durationText: str

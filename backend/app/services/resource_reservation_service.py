@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import re
-import time
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -24,11 +23,12 @@ from app.services.mail_service import (
     reservation_received_mail, reservation_rejected_mail, send_mail, valid_mail_address,
 )
 from app.services.slurm_service import (
-    cancel_slurm_job,
     create_or_update_slurm_reservation,
     delete_slurm_reservation,
+    end_slurm_reservation_now,
     list_active_slurm_jobs_in_reservation,
     list_slurm_reservations,
+    slurm_error_messages,
 )
 from app.utils.timezone import (
     KST,
@@ -48,9 +48,6 @@ STATUS_REJECTED = "REJECTED"
 STATUS_CANCELLED = "CANCELLED"
 DESK_TICKET_PREFIX = "OOD-"
 DESK_RESERVATION_PREFIX = "DESK-"
-# 작업을 종료한 직후에는 예약이 잠시 사용 중으로 남는다. 그동안 삭제를 다시 시도하는 횟수와 간격(초).
-RESERVATION_DELETE_ATTEMPTS = 5
-RESERVATION_DELETE_WAIT_SECONDS = 2.0
 VALIDATION_OK = "OK"
 NOTIFICATION_SENT = "SENT"
 NOTIFICATION_FAILED = "FAILED"
@@ -115,12 +112,11 @@ def reservation_received_notice(result: ReservationCreateResult) -> tuple[str, s
     request = result.request
     if result.duplicated or request.status != STATUS_PENDING_APPROVAL or not request.notification_email:
         return None
-    if request.partition_type == "GPU":
-        resource = f"GPU 노드 {request.requested_gpu_nodes}대" if request.requested_gpu_nodes else None
-    else:
-        parts = [f"CPU {request.requested_cpu_cores}코어" if request.requested_cpu_cores else None,
-                 f"메모리 {request.requested_memory_gb}GB" if request.requested_memory_gb else None]
-        resource = ", ".join(part for part in parts if part) or None
+    parts = [f"CPU {request.requested_cpu_cores}코어" if request.requested_cpu_cores else None,
+             f"GPU {request.requested_gpu_count}장" if request.requested_gpu_count else None,
+             f"메모리 {request.requested_memory_gb}GB" if request.requested_memory_gb else None,
+             f"디스크 {request.requested_disk_gb}GB" if request.requested_disk_gb else None]
+    resource = ", ".join(part for part in parts if part) or None
     subject, body = reservation_received_mail(
         title=request.title or "", username=request.requester_username or "", resource=resource,
         start_at=_mail_time(request.start_at), end_at=_mail_time(request.end_at))
@@ -179,11 +175,16 @@ def _to_external_status(request: ResourceReservationRequest) -> ExternalReservat
         requestedCpuCores=request.requested_cpu_cores,
         requestedMemoryGb=request.requested_memory_gb,
         requestedGpuNodes=request.requested_gpu_nodes,
+        requestedGpuCount=request.requested_gpu_count,
+        requestedDiskGb=request.requested_disk_gb,
         startAt=to_kst_iso_business(request.start_at),
         endAt=to_kst_iso_business(request.end_at),
         durationMinutes=request.duration_minutes,
         # 예약 이름은 승인 시점에 정해지지만, Slurm 에 실제로 생긴 뒤에만 알려 준다.
         slurmReservationName=request.slurm_reservation_name if reserved else None,
+        slurmFailureMessage=(
+            "; ".join(slurm_error_messages(request.slurm_response_json)) or None
+            if request.status == STATUS_SLURM_APPLY_FAILED else None),
         rejectionReason=request.rejection_reason if request.status == STATUS_REJECTED else None,
         cancellationReason=request.cancellation_reason if request.status == STATUS_CANCELLED else None,
         approvedAt=to_kst_iso_system(request.approved_at),
@@ -476,7 +477,7 @@ def cancel_resource_reservation_request(
     cancellation_reason: str,
     terminate_jobs: bool = False,
 ) -> ResourceReservationActionResponse:
-    """Slurm 예약을 지워 자원을 회수한다. 진행 중이면 그 예약의 작업을 먼저 종료해야 지울 수 있다.
+    """Slurm 예약을 끝내거나 지워 자원을 회수한다. 진행 중이면 그 예약의 작업도 Slurm 이 함께 끝낸다.
 
     Slurm 쪽 단계가 하나라도 실패하면 요청 상태는 그대로 두므로, 같은 요청을 다시 보내 이어서 처리할 수 있다.
     """
@@ -510,22 +511,15 @@ def cancel_resource_reservation_request(
             message=f"이 예약으로 제출된 작업 {len(jobs.job_ids)}개가 아직 끝나지 않았습니다. "
                     "취소하면 이 작업들이 강제 종료됩니다.",
             activeJobCount=len(jobs.job_ids))
-    for job_id in jobs.job_ids:
-        cancelled = cancel_slurm_job(job_id)
-        if not cancelled.success:
-            return failed(f"작업 {job_id} 을(를) 종료하지 못해 예약을 취소하지 않았습니다.", cancelled.error,
-                          len(jobs.job_ids))
-
-    attempts = RESERVATION_DELETE_ATTEMPTS if jobs.job_ids else 1
-    for attempt in range(attempts):
+    # 진행 중인 예약을 바로 지우면 실행 중인 작업 때문에 "Reservation busy" 로 실패한다. 그래서 먼저 종료 시각을
+    # 지금으로 당겨 예약을 끝낸다(작업 종료, 메모리·디스크 해제, 대기 작업 정리는 Slurm 쪽이 맡는다). 시작 전
+    # 예약은 이 변경이 오류를 돌려주므로 그때 지운다.
+    ended = end_slurm_reservation_now(name)
+    if not ended.success:
         deleted = delete_slurm_reservation(name)
-        if deleted.success or not _slurm_has_reservation(name):
-            break
-        if attempt + 1 < attempts:
-            time.sleep(RESERVATION_DELETE_WAIT_SECONDS)
-    else:
-        return failed("Slurm 예약을 삭제하지 못했습니다. 작업이 종료되는 중이면 잠시 후 다시 시도해 주세요.",
-                      deleted.error, len(jobs.job_ids) or None)
+        if not deleted.success and _slurm_has_reservation(name):
+            return failed("Slurm 예약을 종료하지도 삭제하지도 못했습니다.",
+                          f"종료: {ended.error} / 삭제: {deleted.error}", len(jobs.job_ids) or None)
 
     now = datetime.now(timezone.utc)
     request.status = STATUS_CANCELLED
@@ -538,10 +532,10 @@ def cancel_resource_reservation_request(
     db.commit()
     db.refresh(request)
     mail = _notify_requester(db, request)
-    ended = f" 작업 {len(jobs.job_ids)}개를 종료했습니다." if jobs.job_ids else ""
+    job_note = f" 작업 {len(jobs.job_ids)}개는 Slurm 이 종료합니다." if jobs.job_ids else ""
     return ResourceReservationActionResponse(
         success=True, status=request.status, requestId=str(request.id), slurmReservationName=name,
-        message=f"예약을 취소하고 자원을 회수했습니다.{ended} {mail_result_sentence(mail)}",
+        message=f"예약을 취소하고 자원을 회수했습니다.{job_note} {mail_result_sentence(mail)}",
         activeJobCount=len(jobs.job_ids))
 
 
@@ -637,37 +631,41 @@ def build_slurm_reservation_payload(request: ResourceReservationRequest) -> dict
         or _reservation_name_from_ticket(request.external_ticket_id)
         or f"insight-rsv-{request.id}"
     )
-    payload: dict[str, object] = {
+    # slurmrestd v0.0.44는 tres를 문자열이 아니라 리스트(TRES 객체 목록)로 요구한다. 메모리는 예약이
+    # 확보하지 못하므로 tres 에 넣지 않고 아래 comment 로 넘긴다.
+    tres: list[dict[str, object]] = [{"type": "cpu", "count": request.requested_cpu_cores}]
+    if request.requested_gpu_count:
+        tres.append({"type": "gres", "name": "gpu", "count": request.requested_gpu_count})
+
+    # flags 는 보내지 않는다. IGNORE_JOBS 가 있으면 실행 중인 작업이 쓰는 자원도 골라, 예약이 시작돼도 그 작업이
+    # 끝날 때까지 예약자가 자원을 못 쓴다. 없으면 고를 자원이 없을 때 "Requested nodes are busy" 로 바로 실패한다.
+    return {
         "name": reservation_name,
         # slurmrestd v0.0.44는 users를 목록으로 받는다. 문자열로 보내면 경고와 함께 버려져
         # 사용자 없는 예약이 되고 "Invalid account or account/partition combination"(2045)으로 거절된다.
         "users": [request.requester_username],
         "partition": request.slurm_partition,
-        "start_time": {"set": True, "infinite": False, "number": epoch_seconds_from_kst_business_datetime(request.start_at)},
-        "duration": {"set": True, "infinite": False, "number": request.duration_minutes},
-        "flags": ["IGNORE_JOBS"],
-        "comment": (
-            f"source={request.source_system or 'TD'}; request_id={request.id}; "
-            f"ticket_id={request.external_ticket_id or ''}; requester={request.requester_username}"
-        ),
+        "start_time": {"set": True, "number": epoch_seconds_from_kst_business_datetime(request.start_at)},
+        "end_time": {"set": True, "number": epoch_seconds_from_kst_business_datetime(request.end_at)},
+        "node_count": 1,
+        "tres": tres,
+        "comment": _reservation_comment(request),
     }
 
-    if request.partition_type == "GPU":
-        payload["node_count"] = {"set": True, "infinite": False, "number": request.requested_gpu_nodes}
-    else:
-        # slurmrestd v0.0.44는 tres를 문자열이 아니라 리스트(TRES 객체 목록)로 요구한다.
-        # mem은 Slurm TRES 기준 MB 단위이므로 GB → MB(×1024)로 변환한다.
-        tres_list: list[dict[str, object]] = []
-        if request.requested_cpu_cores is not None:
-            tres_list.append({"type": "cpu", "count": request.requested_cpu_cores})
-        if request.requested_memory_gb is not None:
-            tres_list.append({"type": "mem", "count": request.requested_memory_gb * 1024})
-        if tres_list:
-            payload["tres"] = tres_list
-        # 정책 확정 전까지 GENERAL/BIGMEM 예약은 기본 1 node로 요청한다.
-        payload["node_count"] = {"set": True, "infinite": False, "number": 1}
 
-    return payload
+def _reservation_comment(request: ResourceReservationRequest) -> str:
+    """Slurm 관리 노드의 동기화 프로그램이 끝의 "tsd:" 항목을 읽어 예약 기간에만 메모리 상한과 디스크 쿼터를 건다.
+
+    형식이 조금만 달라도 제한이 걸리지 않는다: "; " 로 이어 붙이고, 항목 사이는 쉼표만, 디스크가 0 이면 뺀다.
+    """
+    comment = (
+        f"source={request.source_system or 'TD'}; request_id={request.id}; "
+        f"ticket_id={request.external_ticket_id or ''}; requester={request.requester_username}"
+    )
+    limits = f"tsd:mem={request.requested_memory_gb}G"
+    if request.requested_disk_gb:
+        limits += f",disk={request.requested_disk_gb}G"
+    return f"{comment}; {limits}"
 
 
 def _reservation_name_from_ticket(ticket_id: str | None) -> str | None:
@@ -730,19 +728,21 @@ def _build_request(payload: object) -> ResourceReservationRequest:
     raw_cpu_cores = _raw_text(data.get("requestedCpuCores"))
     raw_memory_gb = _raw_text(data.get("requestedMemoryGb"))
     raw_gpu_nodes = _raw_text(data.get("requestedGpuNodes"))
+    raw_gpu_count = _raw_text(data.get("requestedGpuCount"))
+    raw_disk_gb = _raw_text(data.get("requestedDiskGb"))
     requested_cpu_cores = _parse_optional_int(raw_cpu_cores, "requestedCpuCores", messages)
-    requested_memory_gb = _parse_optional_int(raw_memory_gb, "requestedMemoryGb", messages)
+    requested_memory_gb = _parse_optional_size_gb(raw_memory_gb, "requestedMemoryGb", messages)
     requested_gpu_nodes = _parse_optional_int(raw_gpu_nodes, "requestedGpuNodes", messages)
-    _validate_requested_resource(
-        partition_type=partition_type,
-        raw_cpu_cores=raw_cpu_cores,
-        raw_memory_gb=raw_memory_gb,
-        raw_gpu_nodes=raw_gpu_nodes,
-        requested_cpu_cores=requested_cpu_cores,
-        requested_memory_gb=requested_memory_gb,
-        requested_gpu_nodes=requested_gpu_nodes,
-        messages=messages,
-    )
+    requested_gpu_count = _parse_optional_int(raw_gpu_count, "requestedGpuCount", messages)
+    requested_disk_gb = _parse_optional_size_gb(raw_disk_gb, "requestedDiskGb", messages)
+    messages.extend(_resource_errors(
+        cpu_cores=requested_cpu_cores, memory_gb=requested_memory_gb, gpu_count=requested_gpu_count,
+        disk_gb=requested_disk_gb))
+    if partition_type is None and raw_partition_label and _is_configured_partition(raw_partition_label):
+        # 라벨 대신 현장 Slurm 파티션 이름을 그대로 보내는 신청도 받는다. 자원 유형은 GPU 장 수로 가른다.
+        partition_type = "GPU" if requested_gpu_count else "GENERAL"
+        slurm_partition = get_settings().slurm_reservation_partition
+        messages.remove("partitionLabel을 Slurm partition으로 매핑할 수 없습니다.")
 
     raw_year = _raw_text(schedule.get("year"))
     raw_month = _raw_text(schedule.get("month"))
@@ -788,6 +788,10 @@ def _build_request(payload: object) -> ResourceReservationRequest:
         requested_cpu_cores=requested_cpu_cores,
         requested_memory_gb=requested_memory_gb,
         requested_gpu_nodes=requested_gpu_nodes,
+        raw_gpu_count=raw_gpu_count,
+        raw_disk_gb=raw_disk_gb,
+        requested_gpu_count=requested_gpu_count,
+        requested_disk_gb=requested_disk_gb,
         raw_year=raw_year,
         raw_month=raw_month,
         raw_day=raw_day,
@@ -845,7 +849,7 @@ def _apply_slurm_payload(
         status=request.status,
         requestId=str(request.id),
         slurmReservationName=request.slurm_reservation_name,
-        message="Slurm 예약 생성에 실패했습니다.",
+        message=f"Slurm 예약 생성에 실패했습니다: {request.slurm_error}",
         slurmError=request.slurm_error,
     )
 
@@ -866,6 +870,8 @@ def _to_list_item(request: ResourceReservationRequest) -> ResourceReservationReq
         requestedCpuCores=request.requested_cpu_cores,
         requestedMemoryGb=request.requested_memory_gb,
         requestedGpuNodes=request.requested_gpu_nodes,
+        requestedGpuCount=request.requested_gpu_count,
+        requestedDiskGb=request.requested_disk_gb,
         startAt=to_kst_iso_business(request.start_at),
         endAt=to_kst_iso_business(request.end_at),
         durationText=request.raw_duration_text or "",
@@ -979,12 +985,12 @@ def _validate_for_slurm_payload(request: ResourceReservationRequest) -> list[str
         errors.append("partition_type이 없습니다.")
     if request.start_at is None:
         errors.append("start_at이 없습니다.")
-    if request.duration_minutes is None:
-        errors.append("duration_minutes가 없습니다.")
-    if request.partition_type == "GPU" and request.requested_gpu_nodes is None:
-        errors.append("GPU 요청에는 requested_gpu_nodes가 필요합니다.")
-    if request.partition_type in {"GENERAL", "BIGMEM"} and request.requested_cpu_cores is None and request.requested_memory_gb is None:
-        errors.append("GENERAL/BIGMEM 요청에는 requested_cpu_cores 또는 requested_memory_gb가 필요합니다.")
+    if request.end_at is None:
+        errors.append("end_at이 없습니다.")
+    # 예전 형식으로 접수돼 CPU·메모리가 없는 요청도 여기서 막혀 Slurm 으로 나가지 않는다.
+    errors.extend(_resource_errors(
+        cpu_cores=request.requested_cpu_cores, memory_gb=request.requested_memory_gb,
+        gpu_count=request.requested_gpu_count, disk_gb=request.requested_disk_gb))
     return errors
 
 
@@ -1056,31 +1062,38 @@ def _map_partition(label: str | None) -> tuple[str | None, str | None]:
     return None, None
 
 
-def _validate_requested_resource(
-    *,
-    partition_type: str | None,
-    raw_cpu_cores: str | None,
-    raw_memory_gb: str | None,
-    raw_gpu_nodes: str | None,
-    requested_cpu_cores: int | None,
-    requested_memory_gb: int | None,
-    requested_gpu_nodes: int | None,
-    messages: list[str],
-) -> None:
-    if partition_type == "GPU":
-        if raw_gpu_nodes is None or not raw_gpu_nodes.strip():
-            messages.append("GPU partition은 requestedGpuNodes가 필요합니다.")
-        elif requested_gpu_nodes is None:
-            messages.append("GPU partition의 requestedGpuNodes를 파싱할 수 없습니다.")
-        return
+def _is_configured_partition(label: str) -> bool:
+    return label.strip().lower() == get_settings().slurm_reservation_partition.lower()
 
-    if partition_type in {"GENERAL", "BIGMEM"}:
-        has_cpu = raw_cpu_cores is not None and raw_cpu_cores.strip()
-        has_memory = raw_memory_gb is not None and raw_memory_gb.strip()
-        if not has_cpu and not has_memory:
-            messages.append("GENERAL/BIGMEM partition은 requestedMemoryGb 또는 requestedCpuCores가 필요합니다.")
-        elif requested_cpu_cores is None and requested_memory_gb is None:
-            messages.append("GENERAL/BIGMEM partition의 requestedMemoryGb 또는 requestedCpuCores를 파싱할 수 없습니다.")
+
+def _resource_errors(*, cpu_cores: int | None, memory_gb: int | None, gpu_count: int | None,
+                     disk_gb: int | None) -> list[str]:
+    """예약 자원의 공통 규칙. 접수할 때와 Slurm 으로 보내기 직전에 같은 기준으로 본다.
+
+    예약은 늘 노드 1대로 만들고 CPU 를 그 안에서 고르므로 CPU 코어 수가 없으면 보낼 수 없다. 메모리는 Slurm 이
+    직접 확보하지 못해 comment 로 넘기는데, 그 값이 없으면 관리 노드가 메모리 상한을 걸지 못한다.
+    """
+    errors: list[str] = []
+    if cpu_cores is None or cpu_cores < 1:
+        errors.append("CPU 코어 수를 입력해야 합니다.")
+    if memory_gb is None or memory_gb < 1:
+        errors.append("메모리를 입력해야 합니다.")
+    if gpu_count is not None and gpu_count < 0:
+        errors.append("GPU 수는 0 이상이어야 합니다.")
+    if disk_gb is not None and disk_gb < 0:
+        errors.append("디스크 용량은 0 이상이어야 합니다.")
+    return errors
+
+
+def _parse_optional_size_gb(value: str | None, field_name: str, messages: list[str]) -> int | None:
+    """GB 단위 정수. 신청 화면이 쓰는 "30G" 형태도 받는다."""
+    if value is None or not value.strip():
+        return None
+    match = re.fullmatch(r"(-?\d+)\s*(?:G|GB)?", value.strip(), flags=re.IGNORECASE)
+    if not match:
+        messages.append(f"{field_name}을 GB 단위 정수로 파싱할 수 없습니다.")
+        return None
+    return int(match.group(1))
 
 
 def _parse_duration_minutes(value: str | None) -> int | None:

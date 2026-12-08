@@ -39,7 +39,8 @@ DESK_URL = "/api/external/td/resource-reservation-requests"
 
 def reservation_body(**changes):
     return {"externalTicketId": "AX-7", "requesterUsername": "tester02", "notificationEmail": "tester02@example.test",
-            "title": "추론 예약", "partitionLabel": "GPU", "requestedGpuNodes": 2,
+            "title": "추론 예약", "partitionLabel": "GPU", "requestedCpuCores": 32, "requestedGpuCount": 2,
+            "requestedMemoryGb": 64,
             "schedule": {"year": 2027, "month": 1, "day": 5, "hour": 9, "minute": 0, "durationText": "4h"}, **changes}
 
 
@@ -332,7 +333,7 @@ class ResultMailTest(unittest.TestCase):
                 subject, to, text = text_of(self.smtp.messages[0])
                 self.assertIn("자원 예약 신청이 접수", subject)
                 self.assertEqual(to, "tester02@example.test")
-                for shown in ("tester02", "추론 예약", "GPU 노드 2대", "2027-01-05 09:00", "2027-01-05 13:00", "확정된 것은 아닙니다"):
+                for shown in ("tester02", "추론 예약", "CPU 32코어, GPU 2장, 메모리 64GB", "2027-01-05 09:00", "2027-01-05 13:00", "확정된 것은 아닙니다"):
                     self.assertIn(shown, text)
                 # 같은 요청을 다시 보내면 새로 접수되지 않으므로 메일도 다시 가지 않는다.
                 self.assertTrue(self.client.post(url, headers=headers, json=body).json()["duplicated"])

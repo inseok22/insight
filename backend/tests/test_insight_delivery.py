@@ -174,7 +174,7 @@ class InsightDeliveryTest(unittest.TestCase):
 
         payload = {"sourceSystem": "TD", "externalTicketId": "T-1", "requesterUsername": "user2",
                    "notificationEmail": "user2@example.test", "title": "t", "partitionLabel": "GPU",
-                   "requestedGpuNodes": "1",
+                   "requestedCpuCores": "20", "requestedMemoryGb": "30G",
                    "schedule": {"year": "2027", "month": "1", "day": "5", "hour": "9", "minute": "0",
                                 "durationText": "2h"}}
         for configured, expected in (("axlab_H200_8", "axlab_H200_8"), ("axlab_H200_8*", "axlab_H200_8"),

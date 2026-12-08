@@ -14,6 +14,10 @@ RESERVATION_ADDED_COLUMNS = (
     ("cancelled_at", "DATETIME"),
     ("cancellation_reason", "TEXT"),
     ("cancelled_job_count", "INTEGER"),
+    ("raw_gpu_count", "VARCHAR(100)"),
+    ("raw_disk_gb", "VARCHAR(100)"),
+    ("requested_gpu_count", "INTEGER"),
+    ("requested_disk_gb", "INTEGER"),
 )
 
 # 연락처를 받기 전에 만들어진 계정에 넣는 임시 번호. 실제 번호는 사용자 관리 화면에서 고친다.

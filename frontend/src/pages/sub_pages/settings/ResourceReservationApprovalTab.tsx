@@ -102,17 +102,15 @@ function canCancel(record: ResourceReservationRequest) {
 }
 
 function formatRequestedResource(record: ResourceReservationRequest) {
-  if (record.partitionType === 'GPU' && record.requestedGpuNodes !== null) {
-    return `GPU Node ${record.requestedGpuNodes}`;
-  }
-
-  if (record.requestedCpuCores !== null && record.requestedMemoryGb !== null) {
-    return `${record.requestedCpuCores}C / ${record.requestedMemoryGb}GB`;
-  }
-
-  if (record.requestedCpuCores !== null) return `${record.requestedCpuCores}C`;
-  if (record.requestedMemoryGb !== null) return `${record.requestedMemoryGb}GB`;
-  return '-';
+  const parts = [
+    record.requestedCpuCores ? `${record.requestedCpuCores}C` : null,
+    record.requestedGpuCount ? `GPU ${record.requestedGpuCount}` : null,
+    record.requestedMemoryGb ? `${record.requestedMemoryGb}GB` : null,
+    record.requestedDiskGb ? `Disk ${record.requestedDiskGb}GB` : null,
+  ].filter(Boolean);
+  // 예전 형식(GPU 노드 수만 있는 요청)도 목록에서 알아볼 수 있게 남긴다.
+  if (!parts.length && record.requestedGpuNodes !== null) return `GPU Node ${record.requestedGpuNodes}`;
+  return parts.length ? parts.join(' / ') : '-';
 }
 
 export default function ResourceReservationApprovalTab() {
@@ -587,7 +585,10 @@ export default function ResourceReservationApprovalTab() {
               <Descriptions.Item label="Memory">
                 {selectedRequest.requestedMemoryGb !== null ? `${selectedRequest.requestedMemoryGb}GB` : '-'}
               </Descriptions.Item>
-              <Descriptions.Item label="GPU Node">{valueOrDash(selectedRequest.requestedGpuNodes)}</Descriptions.Item>
+              <Descriptions.Item label="GPU">{valueOrDash(selectedRequest.requestedGpuCount)}</Descriptions.Item>
+              <Descriptions.Item label="Disk">
+                {selectedRequest.requestedDiskGb ? `${selectedRequest.requestedDiskGb}GB` : '-'}
+              </Descriptions.Item>
               <Descriptions.Item label="시작 시간">{formatKstDateTime(selectedRequest.startAt)}</Descriptions.Item>
               <Descriptions.Item label="종료 시간">{formatKstDateTime(selectedRequest.endAt)}</Descriptions.Item>
               <Descriptions.Item label="사용 시간">{selectedRequest.durationText}</Descriptions.Item>

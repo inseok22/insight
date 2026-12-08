@@ -22,7 +22,8 @@ URL = "/api/external/v1/resource-reservation-requests"
 
 def body(**changes):
     return {"externalTicketId": "AX-1", "requesterUsername": "user2", "notificationEmail": "user2@example.test",
-            "title": "학습 예약", "partitionLabel": "GPU", "requestedGpuNodes": "1",
+            "title": "학습 예약", "partitionLabel": "GPU", "requestedCpuCores": "16", "requestedGpuCount": "1",
+            "requestedMemoryGb": "30G", "requestedDiskGb": "100G",
             "schedule": {"year": "2027", "month": "1", "day": "5", "hour": "9", "minute": "0", "durationText": "2h"},
             **changes}
 
@@ -120,8 +121,16 @@ class ExternalApiTest(unittest.TestCase):
         mailed = self.client.get(f"{URL}/{request_id}", headers=self.portal)
         self.assertEqual(mailed.json()["notificationStatus"], "FAILED")
         self.assertNotIn("535", mailed.text)
+        self.assertIsNone(mailed.json()["slurmFailureMessage"])
+        # slurmrestd 가 돌려준 errors[].error 문구만 신청자에게 보여 줄 수 있게 내보낸다. 응답의 나머지는 숨긴다.
+        self.edit(request_id, slurm_response_json={"errors": [{"error": "Requested nodes are busy", "error_number": 2017,
+                                                               "source": "slurmctld internal"}]})
+        busy = self.client.get(f"{URL}/{request_id}", headers=self.portal)
+        self.assertEqual(busy.json()["slurmFailureMessage"], "Requested nodes are busy")
+        self.assertNotIn("slurmctld internal", busy.text)
         self.edit(request_id, status="SLURM_RESERVED")
-        self.assertEqual(self.client.get(f"{URL}/{request_id}", headers=self.portal).json()["slurmReservationName"], "ax-1")
+        reserved = self.client.get(f"{URL}/{request_id}", headers=self.portal).json()
+        self.assertEqual((reserved["slurmReservationName"], reserved["slurmFailureMessage"]), ("ax-1", None))
         self.edit(request_id, status="REJECTED", rejection_reason="기간이 겹칩니다")
         rejected = self.client.get(f"{URL}/{request_id}", headers=self.portal).json()
         self.assertEqual((rejected["rejectionReason"], rejected["slurmReservationName"]), ("기간이 겹칩니다", None))
