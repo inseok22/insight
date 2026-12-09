@@ -1,7 +1,9 @@
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.admin import AdminRead
-from app.schemas.user import USERNAME_PATTERN, GroupName
+from app.schemas.user import (
+    DESK_PASSWORD_MAX_LENGTH, DESK_PASSWORD_MIN_LENGTH, USERNAME_PATTERN, Email, GroupName, Phone,
+)
 
 
 class LoginRequest(BaseModel):
@@ -11,12 +13,12 @@ class LoginRequest(BaseModel):
 
 class RegisterRequest(BaseModel):
     username: str = Field(pattern=USERNAME_PATTERN, max_length=50)
-    password: str = Field(min_length=4, max_length=128)
+    password: str = Field(min_length=DESK_PASSWORD_MIN_LENGTH, max_length=DESK_PASSWORD_MAX_LENGTH)
     surname: str = Field(min_length=1, max_length=50)        # sn (성)
     given_name: str = Field(min_length=1, max_length=50)     # cn (이름)
     group_name: GroupName = "tslurm"
-    email: str | None = Field(default=None, max_length=100)
-    birth_date: str | None = Field(default=None, max_length=20)
+    email: Email
+    phone: Phone
     affiliation: str | None = Field(default=None, max_length=100)
 
 

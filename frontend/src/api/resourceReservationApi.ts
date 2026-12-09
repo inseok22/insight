@@ -20,11 +20,14 @@ export interface ResourceReservation {
   cpuCores: number | null;
   memoryGb: number | null;
   gpuNodeCount: number | null;
+  gpuCount?: number | null;
   nodeList: string | null;
   tres: string | null;
   comment: string | null;
   slurmExists: boolean;
   insightRequestExists: boolean;
+  // Insight 가 만든, 화면에서 삭제할 수 있는 예약일 때만 값이 있다.
+  insightRequestId: string | null;
   lastSyncedAt: string | null;
 }
 

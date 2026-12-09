@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Descriptions, Input, Modal, Space, Table, Tag, Typography, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { formatKstDateTime } from '../../../utils/time';
+import SignupSourceTag from '../../../components/SignupSourceTag';
+import { signupSourceFilters } from '../../../utils/signupSource';
 
 type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 
@@ -13,7 +15,7 @@ type UserRow = {
   full_name?: string | null;
   group_name?: string | null;
   email?: string | null;
-  birth_date?: string | null;
+  phone?: string | null;
   affiliation?: string | null;
   approval_status: ApprovalStatus;
   is_active: boolean;
@@ -22,6 +24,8 @@ type UserRow = {
   reviewed_at?: string | null;
   reviewed_by?: string | null;
   rejection_reason?: string | null;
+  signup_source?: string | null;
+  external_user_id?: string | null;
 };
 
 type ListParams = {
@@ -51,6 +55,9 @@ export default function UserApprovalPage() {
   const [rows, setRows] = useState<UserRow[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [detail, setDetail] = useState<UserRow | null>(null);
+  // 거절 사유 입력 창. 사유는 선택이며 신청자에게 가는 반려 메일에 들어간다.
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
 
   const selectedRecord = useMemo(
     () => rows.find((row) => row.id === selectedId) ?? detail,
@@ -118,9 +125,11 @@ export default function UserApprovalPage() {
   const closeModal = () => {
     setSelectedId(null);
     setDetail(null);
+    setRejectOpen(false);
+    setRejectReason('');
   };
 
-  const handleApproval = async (status: 'approved' | 'rejected') => {
+  const handleApproval = async (status: 'approved' | 'rejected', reason?: string) => {
     if (!selectedRecord) return;
     const setLoading = status === 'approved' ? setApproveLoading : setRejectLoading;
 
@@ -132,7 +141,7 @@ export default function UserApprovalPage() {
           'Content-Type': 'application/json',
           ...getAuthHeader(),
         },
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status, ...(reason?.trim() ? { rejection_reason: reason.trim() } : {}) }),
       });
       const data = await response.json();
 
@@ -151,10 +160,11 @@ export default function UserApprovalPage() {
               }
             : prev
         ));
-        messageApi.success('승인 완료되었습니다. 현재 화면은 대기 목록만 표시하므로 목록에서 제외됩니다.');
-      } else {
-        messageApi.success('거절되어 신청 레코드가 삭제되었습니다.');
       }
+      // 응답 문구에 LSC 동기화와 결과 메일 발송 결과가 함께 온다.
+      const text = typeof data.message === 'string' ? data.message : '처리되었습니다.';
+      if (text.includes('실패')) void messageApi.warning(text, 8);
+      else void messageApi.success(text);
 
       await loadList({ approval_status: 'pending', q: searchText });
       closeModal();
@@ -192,6 +202,13 @@ export default function UserApprovalPage() {
       dataIndex: 'email',
       key: 'email',
       render: (value?: string | null) => value || '-',
+    },
+    {
+      title: '신청 경로',
+      key: 'signup_source',
+      width: 120,
+      render: (_: unknown, record: UserRow) => <SignupSourceTag origin={record} />,
+      ...signupSourceFilters(rows),
     },
     {
       title: '상태',
@@ -260,9 +277,7 @@ export default function UserApprovalPage() {
             key="reject"
             danger
             loading={rejectLoading}
-            onClick={() => {
-              void handleApproval('rejected');
-            }}
+            onClick={() => setRejectOpen(true)}
           >
             거절
           </Button>,
@@ -287,12 +302,40 @@ export default function UserApprovalPage() {
           <Descriptions.Item label="아이디">{selectedRecord?.username || '-'}</Descriptions.Item>
           <Descriptions.Item label="그룹">{selectedRecord?.group_name || '-'}</Descriptions.Item>
           <Descriptions.Item label="이메일">{selectedRecord?.email || '-'}</Descriptions.Item>
-          <Descriptions.Item label="생년월일">{selectedRecord?.birth_date || '-'}</Descriptions.Item>
+          <Descriptions.Item label="연락처">{selectedRecord?.phone || '-'}</Descriptions.Item>
           <Descriptions.Item label="소속">{selectedRecord?.affiliation || '-'}</Descriptions.Item>
+          <Descriptions.Item label="신청 경로">
+            <SignupSourceTag origin={selectedRecord} />
+            {selectedRecord?.external_user_id ? `회원 번호 ${selectedRecord.external_user_id}` : ''}
+          </Descriptions.Item>
           <Descriptions.Item label="상태">
             {renderStatusTag(selectedRecord?.approval_status)}
           </Descriptions.Item>
         </Descriptions>
+      </Modal>
+
+      <Modal
+        title="가입신청 거절"
+        open={rejectOpen}
+        okText="거절"
+        okButtonProps={{ danger: true, loading: rejectLoading }}
+        cancelText="취소"
+        onCancel={() => setRejectOpen(false)}
+        onOk={() => { void handleApproval('rejected', rejectReason); }}
+        destroyOnClose
+      >
+        <Typography.Paragraph type="secondary">
+          거절하면 신청 내용이 삭제됩니다. 사유를 적으면 신청자에게 가는 반려 메일에 함께 들어갑니다.
+        </Typography.Paragraph>
+        <Input.TextArea
+          rows={3}
+          maxLength={255}
+          showCount
+          placeholder="거절 사유 (선택)"
+          style={{ marginBottom: 24 }}
+          value={rejectReason}
+          onChange={(e) => setRejectReason(e.target.value)}
+        />
       </Modal>
     </div>
   );

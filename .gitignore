@@ -1,2 +1,48 @@
-deploy/
+# OS / 에디터
 .DS_Store
+.idea/
+.vscode/
+
+# Claude Code 개인 설정 (.claude/settings.json은 공유하므로 추적)
+.claude/settings.local.json
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.venv/
+
+# Node / 빌드 산출물
+node_modules/
+dist/
+
+# 도구가 만든 임시 산출물
+outputs/
+
+# 납품 이미지·번들 (저장소가 아니라 납품 패키지로 관리)
+*.tar
+*.tar.gz
+*.tgz
+*.tar.sha256
+
+# 환경 설정: 실제 값은 추적하지 않고 예시 파일만 추적
+.env
+.env.*
+!.env.example
+!.env.*.example
+# frontend/.env는 비밀값 없는 개발 기본값이라 추적 유지
+!frontend/.env
+
+# deploy: 아래 허용 목록만 추적 (실제 env, 이미지 tar, secrets 제외)
+deploy/*
+!deploy/docker-compose.yml
+!deploy/.env.example
+!deploy/.env.backend.example
+!deploy/.env.db.example
+# DB 초기화 SQL은 비밀번호가 들어가므로 예시 파일만 추적
+!deploy/mariadb/
+deploy/mariadb/*
+!deploy/mariadb/init/
+deploy/mariadb/init/*
+!deploy/mariadb/init/01-init.sql.example

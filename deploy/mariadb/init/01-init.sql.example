@@ -1,0 +1,16 @@
+-- MariaDB 최초 기동 때 한 번 실행되는 초기화 SQL의 예시입니다.
+-- 사용법: 이 파일을 같은 폴더에 01-init.sql로 복사한 뒤 비밀번호 두 곳을 바꿉니다.
+--   cp 01-init.sql.example 01-init.sql
+-- 01-init.sql은 비밀번호가 들어가므로 git에 올리지 않습니다(.gitignore).
+-- 여기 비밀번호는 deploy/.env.backend의 DB 접속 주소에 적은 비밀번호와 같아야 합니다.
+-- 데이터 볼륨(mariadb_data)이 이미 있으면 이 SQL은 다시 실행되지 않습니다.
+
+CREATE DATABASE IF NOT EXISTS insight_admin CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS desk_users CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE USER IF NOT EXISTS 'insight_admin_user'@'%' IDENTIFIED BY 'CHANGE_ME_ADMIN_DB_PASSWORD';
+CREATE USER IF NOT EXISTS 'desk_user_user'@'%' IDENTIFIED BY 'CHANGE_ME_DESK_DB_PASSWORD';
+
+GRANT ALL PRIVILEGES ON insight_admin.* TO 'insight_admin_user'@'%';
+GRANT ALL PRIVILEGES ON desk_users.* TO 'desk_user_user'@'%';
+FLUSH PRIVILEGES;
