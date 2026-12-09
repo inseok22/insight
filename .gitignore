@@ -39,3 +39,10 @@ deploy/*
 !deploy/docker-compose.yml
 !deploy/.env.example
 !deploy/.env.backend.example
+!deploy/.env.db.example
+# DB 초기화 SQL은 비밀번호가 들어가므로 예시 파일만 추적
+!deploy/mariadb/
+deploy/mariadb/*
+!deploy/mariadb/init/
+deploy/mariadb/init/*
+!deploy/mariadb/init/01-init.sql.example

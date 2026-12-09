@@ -50,7 +50,15 @@ CREATE DATABASE desk_users    CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 ```
 
 > Docker가 편하면 [deploy/docker-compose.yml](deploy/docker-compose.yml)로 MariaDB + 백엔드를 한 번에 띄울 수 있습니다.
-> ([deploy/mariadb/init/01-init.sql](deploy/mariadb/init/01-init.sql)이 DB·계정·권한을 자동 생성)
+> (`deploy/mariadb/init/01-init.sql`이 DB·계정·권한을 자동 생성)
+>
+> `01-init.sql`과 `.env.db`는 비밀번호가 들어가 저장소에 없습니다. 처음 한 번 예시 파일을 복사해 비밀번호를 바꿉니다.
+>
+> ```bash
+> cd deploy
+> cp mariadb/init/01-init.sql.example mariadb/init/01-init.sql
+> cp .env.db.example .env.db
+> ```
 
 ### 백엔드 ([backend/](backend/))
 
