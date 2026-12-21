@@ -24,9 +24,11 @@ from app.schemas.resource_reservation import (
 )
 from app.services.resource_reservation_service import (
     VALIDATION_ERROR,
+    approve_resource_reservation_request,
     get_external_reservation_status,
     list_external_reservation_statuses,
     receive_resource_reservation_request,
+    reject_resource_reservation_request,
     reservation_received_notice,
 )
 from app.services.slurm_resource_service import read_external_reservation_slots, read_external_resources
@@ -66,6 +68,38 @@ def authenticate_client(
 
 
 ClientDep = Annotated[str, Depends(authenticate_client)]
+
+
+def require_approver(client: ClientDep) -> str:
+    """승인·거절은 EXTERNAL_API_APPROVERS 에 이름을 적은 연동처만 할 수 있다. 기본은 아무도 못 한다."""
+    if client not in get_settings().external_api_approver_names:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="이 연동처에는 승인 권한이 없습니다.")
+    return client
+
+
+ApproverDep = Annotated[str, Depends(require_approver)]
+REJECTION_REASON_MAX_LENGTH = 255
+
+
+def reviewer_name(client: str) -> str:
+    """처리자 칸에 남길 이름. 관리자 계정과 구분되도록 앞에 api: 를 붙인다."""
+    return f"api:{client}"[:50]
+
+
+async def read_rejection_reason(request: Request) -> str:
+    """거절 요청 본문에서 사유를 꺼낸다. 사유는 신청자에게 가는 결과 메일에 그대로 들어간다."""
+    try:
+        payload = await request.json()
+    except (JSONDecodeError, ValueError):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON request body.") from None
+    reason = payload.get("rejectionReason") if isinstance(payload, dict) else None
+    if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > REJECTION_REASON_MAX_LENGTH:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"rejectionReason은 필수이며 {REJECTION_REASON_MAX_LENGTH}자 이하여야 합니다.")
+    return reason.strip()
+
+
+RejectionReasonDep = Annotated[str, Depends(read_rejection_reason)]
 
 
 def _slurm_unavailable(exc: Exception) -> HTTPException:
@@ -150,6 +184,33 @@ def read_reservation_request(request_id: int, client: ClientDep, db: AdminDbDep)
         return get_external_reservation_status(db, source_system=client, request_id=request_id)
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+def _decide_reservation(db: Session, client: str, request_id: int, decide) -> ExternalReservationStatusResponse:
+    """자기가 접수한 요청인지 먼저 보고 처리한 뒤, 조회와 같은 모양으로 결과를 돌려준다."""
+    try:
+        get_external_reservation_status(db, source_system=client, request_id=request_id)
+        decide()
+        return get_external_reservation_status(db, source_system=client, request_id=request_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+    except ValueError as exc:
+        # 이미 처리됐거나 검증 오류가 있는 요청.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+
+
+@router.post("/resource-reservation-requests/{request_id}/approve", response_model=ExternalReservationStatusResponse)
+def approve_reservation_request(request_id: int, client: ApproverDep, db: AdminDbDep) -> ExternalReservationStatusResponse:
+    """관리자 화면의 승인과 같은 처리. Slurm 이 예약을 거절하면 200 으로 SLURM_APPLY_FAILED 상태를 돌려준다."""
+    return _decide_reservation(db, client, request_id, lambda: approve_resource_reservation_request(
+        db, request_id=request_id, admin_username=reviewer_name(client)))
+
+
+@router.post("/resource-reservation-requests/{request_id}/reject", response_model=ExternalReservationStatusResponse)
+def reject_reservation_request(request_id: int, client: ApproverDep, reason: RejectionReasonDep,
+                               db: AdminDbDep) -> ExternalReservationStatusResponse:
+    return _decide_reservation(db, client, request_id, lambda: reject_resource_reservation_request(
+        db, request_id=request_id, admin_username=reviewer_name(client), rejection_reason=reason))
 
 
 @router.get("/resources", response_model=ExternalResourcesResponse)

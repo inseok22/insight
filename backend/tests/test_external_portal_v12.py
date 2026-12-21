@@ -20,7 +20,9 @@ from app.models.resource_reservation import ResourceReservationRequest
 from app.models.signup_request import ExternalSignupRequest
 from app.models.user import User
 from app.services import slurm_resource_service, user_service
-from app.services.slurm_service import SlurmCallResult, SlurmReservationQueryResult
+from app.services.lsc_sync import LscSyncResult
+from app.services.mail_service import MailResult
+from app.services.slurm_service import SlurmCallResult, SlurmReservationQueryResult, SlurmReservationResult
 
 PORTAL_KEY = "test-only-portal-key-0123456789"
 OTHER_KEY = "test-only-other-key-0123456789a"
@@ -396,6 +398,176 @@ class PortalApiTest(unittest.TestCase):
         self.use(resource_reservations_enabled=False)
         for path in ("resources", "reservations"):
             self.assertEqual(self.client.get(f"/api/external/v1/{path}", headers=self.portal).status_code, 403)
+
+    # ---- approval through the API -------------------------------------------------------------------------
+
+    def allow_approval(self, names="axportal"):
+        self.use(EXTERNAL_API_APPROVERS=names)
+
+    def decide_signup(self, signup_id, action="approve", headers=None, sync=LscSyncResult(ok=True, detail="ok"), **kw):
+        with patch("app.api.external.v1_signup.run_lsc_sync", return_value=sync) as lsc:
+            response = self.client.post(f"{SIGNUPS}/{signup_id}/{action}", headers=headers or self.portal, **kw)
+        return response, lsc
+
+    def approved_account_reservation(self, **changes):
+        self.signup()
+        self.approve()
+        return self.client.post(RESERVATION_REQUESTS, headers=self.portal,
+                                json=reservation_body(**changes)).json()["requestId"]
+
+    def decide_reservation(self, request_id, action="approve", headers=None,
+                           slurm=SlurmReservationResult(success=True, response_json={}), **kw):
+        with patch("app.services.resource_reservation_service.create_or_update_slurm_reservation",
+                   return_value=slurm) as call, \
+             patch("app.services.resource_reservation_service.send_mail",
+                   return_value=MailResult(ok=True, detail="sent")):
+            response = self.client.post(f"{RESERVATION_REQUESTS}/{request_id}/{action}",
+                                        headers=headers or self.portal, **kw)
+        return response, call
+
+    def test_approval_is_closed_until_the_site_names_the_integration(self):
+        signup_id = self.signup().json()["signupRequestId"]
+        refused, lsc = self.decide_signup(signup_id)
+        self.assertEqual((refused.status_code, refused.json()["detail"]), (403, "이 연동처에는 승인 권한이 없습니다."))
+        self.assertEqual(self.decide_signup(signup_id, "reject", json={"rejectionReason": "x"})[0].status_code, 403)
+        lsc.assert_not_called()
+        self.assertEqual(self.account().approval_status.value, "pending")
+
+        self.approve()
+        request_id = self.client.post(RESERVATION_REQUESTS, headers=self.portal, json=reservation_body()).json()["requestId"]
+        for action, body in (("approve", None), ("reject", {"rejectionReason": "x"})):
+            refused, slurm = self.decide_reservation(request_id, action, json=body)
+            self.assertEqual(refused.status_code, 403, refused.text)
+            slurm.assert_not_called()
+        # Naming one integration does not open it for the others, and a key is still needed.
+        self.allow_approval()
+        self.assertEqual(self.decide_reservation(request_id, headers=self.other)[0].status_code, 403)
+        self.assertEqual(self.client.post(f"{RESERVATION_REQUESTS}/{request_id}/approve").status_code, 401)
+        with self.assertRaises(ValueError):
+            Settings(_env_file=None, EXTERNAL_API_APPROVERS="ax portal")
+
+    def test_portal_approves_its_own_signup_like_the_admin_screen_does(self):
+        self.allow_approval("axportal, other")
+        signup_id = self.signup().json()["signupRequestId"]
+        self.mails.clear()
+        # Another integration cannot touch it even with approval rights.
+        self.assertEqual(self.decide_signup(signup_id, headers=self.other)[0].status_code, 404)
+
+        approved, lsc = self.decide_signup(signup_id)
+        self.assertEqual(approved.status_code, 200, approved.text)
+        data = approved.json()
+        self.assertEqual((data["status"], data["accountSync"], data["username"]), ("APPROVED", "DONE", "user3"))
+        self.assertTrue(data["reviewedAt"])
+        self.assertNotIn("password", approved.text.lower())
+        lsc.assert_called_once()
+        account = self.account()
+        self.assertEqual((account.approval_status.value, account.reviewed_by), ("approved", "api:axportal"))
+        self.assertIsNotNone(account.uid_number)
+        self.assertEqual([to for to, _ in self.mails], ["user3@example.test"])
+        self.assertEqual(self.client.get(f"{SIGNUPS}/{signup_id}", headers=self.portal).json()["status"], "APPROVED")
+
+        again, lsc = self.decide_signup(signup_id)
+        self.assertEqual((again.status_code, again.json()["detail"]), (409, "이미 처리된 신청입니다."))
+        self.assertEqual(self.decide_signup(signup_id, "reject", json={"rejectionReason": "늦음"})[0].status_code, 409)
+        lsc.assert_not_called()
+        self.assertEqual(self.decide_signup(9999)[0].status_code, 404)
+
+    def test_signup_approval_reports_a_failed_account_sync_without_the_raw_error(self):
+        self.allow_approval()
+        signup_id = self.signup().json()["signupRequestId"]
+        self.mails.clear()
+        failed, _ = self.decide_signup(signup_id, sync=LscSyncResult(ok=False, detail="ssh: connect to 10.0.0.9 refused"))
+        data = failed.json()
+        self.assertEqual((failed.status_code, data["status"], data["accountSync"]), (200, "APPROVED", "FAILED"))
+        self.assertNotIn("10.0.0.9", failed.text)
+        # The account cannot log in yet, so the approval mail is held back as on the admin screen.
+        self.assertEqual(self.mails, [])
+
+        self.signup(username="user4", externalUserId="AX-USER-2", email="user4@example.test")
+        other_id = self.client.get(SIGNUPS, headers=self.portal, params={"username": "user4"}).json()["items"][0]["signupRequestId"]
+        skipped, _ = self.decide_signup(other_id, sync=LscSyncResult(ok=True, detail="off", skipped=True))
+        self.assertEqual(skipped.json()["accountSync"], "SKIPPED")
+
+    def test_portal_rejects_its_own_signup_with_a_reason(self):
+        self.allow_approval()
+        signup_id = self.signup().json()["signupRequestId"]
+        self.mails.clear()
+        for body in ({}, {"rejectionReason": "  "}, {"rejectionReason": "가" * 256}, ["no"]):
+            bad, _ = self.decide_signup(signup_id, "reject", json=body)
+            self.assertEqual(bad.status_code, 400, bad.text)
+        self.assertIsNotNone(self.account())
+
+        rejected, lsc = self.decide_signup(signup_id, "reject", json={"rejectionReason": " 소속 확인 불가 "})
+        data = rejected.json()
+        self.assertEqual((rejected.status_code, data["status"], data["rejectionReason"], data["accountSync"]),
+                         (200, "REJECTED", "소속 확인 불가", None))
+        self.assertIsNone(data["phone"])
+        lsc.assert_not_called()
+        self.assertIsNone(self.account())
+        self.assertEqual([to for to, _ in self.mails], ["user3@example.test"])
+        self.assertEqual(self.decide_signup(signup_id)[0].status_code, 409)
+        # The username is free again, as after a rejection on the admin screen.
+        self.assertEqual(self.signup(externalUserId="AX-USER-9").status_code, 200)
+
+    def test_portal_approves_its_own_reservation_and_slurm_decides_the_outcome(self):
+        self.allow_approval("axportal,other")
+        request_id = self.approved_account_reservation()
+        self.assertEqual(self.decide_reservation(request_id, headers=self.other)[0].status_code, 404)
+
+        approved, slurm = self.decide_reservation(request_id)
+        self.assertEqual(approved.status_code, 200, approved.text)
+        data = approved.json()
+        self.assertEqual((data["status"], data["slurmReservationName"]), ("SLURM_RESERVED", "AX-1"))
+        self.assertTrue(data["approvedAt"])
+        slurm.assert_called_once()
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(ResourceReservationRequest, int(request_id)).approved_by, "api:axportal")
+        again, slurm = self.decide_reservation(request_id)
+        self.assertEqual(again.status_code, 409, again.text)
+        slurm.assert_not_called()
+
+        # Slurm refusing the reservation is an outcome the portal reads, not an HTTP error.
+        second = self.client.post(RESERVATION_REQUESTS, headers=self.portal,
+                                  json=reservation_body(externalTicketId="AX-2")).json()["requestId"]
+        refused, _ = self.decide_reservation(second, slurm=SlurmReservationResult(
+            success=False, response_json={"errors": [{"error": "Requested nodes are busy"}]}, error="HTTP 500 raw"))
+        data = refused.json()
+        self.assertEqual((refused.status_code, data["status"], data["slurmFailureMessage"], data["slurmReservationName"]),
+                         (200, "SLURM_APPLY_FAILED", "Requested nodes are busy", None))
+        self.assertNotIn("HTTP 500 raw", refused.text)
+
+    def test_portal_cannot_approve_what_it_did_not_submit_or_what_failed_validation(self):
+        self.allow_approval()
+        desk = self.client.post("/api/external/td/resource-reservation-requests", headers={"X-TD-API-KEY": DESK_KEY},
+                                json=reservation_body(externalTicketId="OOD-2027-AAAAAA")).json()["requestId"]
+        for action, body in (("approve", None), ("reject", {"rejectionReason": "x"})):
+            hidden, slurm = self.decide_reservation(desk, action, json=body)
+            self.assertEqual(hidden.status_code, 404, hidden.text)
+            slurm.assert_not_called()
+        # No approved account yet, so this one is stored as a validation failure.
+        invalid = self.client.post(RESERVATION_REQUESTS, headers=self.portal, json=reservation_body()).json()
+        self.assertEqual(invalid["status"], "VALIDATION_FAILED")
+        blocked, slurm = self.decide_reservation(invalid["requestId"])
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+        slurm.assert_not_called()
+
+    def test_portal_rejects_its_own_reservation_with_a_reason(self):
+        self.allow_approval()
+        request_id = self.approved_account_reservation()
+        self.assertEqual(self.decide_reservation(request_id, "reject", json={})[0].status_code, 400)
+        rejected, slurm = self.decide_reservation(request_id, "reject", json={"rejectionReason": "장비 점검 기간"})
+        data = rejected.json()
+        self.assertEqual((rejected.status_code, data["status"], data["rejectionReason"]),
+                         (200, "REJECTED", "장비 점검 기간"))
+        slurm.assert_not_called()
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(ResourceReservationRequest, int(request_id)).rejected_by, "api:axportal")
+        self.assertEqual(self.decide_reservation(request_id)[0].status_code, 409)
+        # The approval paths follow the same feature switches as the rest of the integration API.
+        self.use(resource_reservations_enabled=False, EXTERNAL_API_APPROVERS="axportal")
+        self.assertEqual(self.decide_reservation(request_id)[0].status_code, 403)
+        self.use(signup_enabled=False, EXTERNAL_API_APPROVERS="axportal")
+        self.assertEqual(self.decide_signup(1)[0].status_code, 403)
 
 
 if __name__ == "__main__":

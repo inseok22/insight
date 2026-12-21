@@ -1,28 +1,38 @@
-"""연동처 공용 API 의 가입 신청. 접수와 조회만 하고, 승인·거절은 Insight 관리자가 화면에서 한다."""
+"""연동처 공용 API 의 가입 신청. 접수와 조회는 키가 있는 연동처 모두가, 승인·거절은 권한을 받은 연동처만 한다.
+
+승인·거절은 Insight 관리자 화면에서 하는 것과 같은 처리이고, 화면에서도 그대로 할 수 있다.
+"""
 from json import JSONDecodeError
+import logging
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.api.external.v1 import ClientDep
+from app.api.external.v1 import ApproverDep, ClientDep, RejectionReasonDep, reviewer_name
 from app.db.session import get_user_db
 from app.dependencies.features import require_feature
 from app.schemas.external_signup import (
     ExternalSignupAcceptedResponse,
+    ExternalSignupDecisionResponse,
     ExternalSignupStatusListResponse,
     ExternalSignupStatusResponse,
 )
 from app.schemas.user import UserCreate
 from app.services.external_signup_service import (
+    get_pending_signup,
     get_signup_status,
     list_signup_statuses,
     receive_signup_request,
     signup_status_of,
+    to_signup_status,
 )
-from app.services.mail_service import send_mail, signup_received_mail
+from app.services.lsc_sync import run_lsc_sync
+from app.services.mail_service import send_mail, signup_approved_mail, signup_received_mail, signup_rejected_mail
+from app.services.user_service import approve_user, reject_user
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/external/v1", tags=["external-v1-signup"], dependencies=[Depends(require_feature("signup"))])
 UserDbDep = Annotated[Session, Depends(get_user_db)]
 SignupStatus = Literal["PENDING", "APPROVED", "REJECTED", "DELETED"]
@@ -102,3 +112,54 @@ def read_signup_request(signup_request_id: int, client: ClientDep, db: UserDbDep
         return get_signup_status(db, source_system=client, signup_request_id=signup_request_id)
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+
+
+def _pending_signup(db: Session, client: str, signup_request_id: int):
+    try:
+        return get_pending_signup(db, source_system=client, signup_request_id=signup_request_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+
+
+@router.post("/signup-requests/{signup_request_id}/approve", response_model=ExternalSignupDecisionResponse)
+def approve_signup_request(signup_request_id: int, client: ApproverDep, db: UserDbDep,
+                           background: BackgroundTasks) -> ExternalSignupDecisionResponse:
+    """관리자 화면의 승인과 같은 처리: 계정을 승인하고 LSC(OpenLDAP) 동기화를 바로 실행한다."""
+    request, user = _pending_signup(db, client, signup_request_id)
+    try:
+        user = approve_user(db, user_id=user.id, reviewed_by=reviewer_name(client))
+    except ValueError as exc:
+        # 확인과 승인 사이에 관리자가 먼저 처리한 경우.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+    sync = run_lsc_sync()
+    if not sync.ok:
+        # 동기화 오류 원문은 연동처에 내보내지 않는다. 계정이 아직 없어 로그인할 수 없으므로 승인 메일도 보내지 않는다.
+        logger.warning("연동처 %s 가입 승인 뒤 LSC 동기화 실패: %s", client, sync.detail)
+        account_sync = "FAILED"
+        message = "가입 신청은 승인되었지만 클러스터 계정 등록에 실패했습니다. 운영자가 확인한 뒤 등록합니다."
+    else:
+        account_sync = "SKIPPED" if sync.skipped else "DONE"
+        message = "가입 신청이 승인되었습니다."
+        background.add_task(send_mail, user.email, *signup_approved_mail(
+            username=user.username, full_name=user.full_name))
+    return ExternalSignupDecisionResponse(
+        **to_signup_status(request, user).model_dump(), accountSync=account_sync, message=message)
+
+
+@router.post("/signup-requests/{signup_request_id}/reject", response_model=ExternalSignupDecisionResponse)
+def reject_signup_request(signup_request_id: int, client: ApproverDep, reason: RejectionReasonDep, db: UserDbDep,
+                          background: BackgroundTasks) -> ExternalSignupDecisionResponse:
+    """관리자 화면의 거절과 같은 처리: 계정 행은 지워지고 신청 기록에 사유가 남는다."""
+    request, user = _pending_signup(db, client, signup_request_id)
+    # 거절하면 계정 행이 지워지므로 메일에 쓸 값을 먼저 꺼내 둔다.
+    email, username, full_name = user.email, user.username, user.full_name
+    try:
+        reject_user(db, user_id=user.id, reason=reason)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+    db.refresh(request)
+    background.add_task(send_mail, email, *signup_rejected_mail(username=username, full_name=full_name, reason=reason))
+    return ExternalSignupDecisionResponse(
+        **to_signup_status(request, None).model_dump(), accountSync=None, message="가입 신청이 거절되었습니다.")

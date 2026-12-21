@@ -72,6 +72,17 @@ def get_signup_status(db: Session, *, source_system: str, signup_request_id: int
     return to_signup_status(request, _account_of(db, request))
 
 
+def get_pending_signup(db: Session, *, source_system: str, signup_request_id: int) -> tuple[ExternalSignupRequest, User]:
+    """연동처가 승인·거절하려는 신청과 그 계정. 자기가 접수한, 아직 처리되지 않은 신청만 돌려준다."""
+    request = db.get(ExternalSignupRequest, signup_request_id)
+    if request is None or request.source_system != source_system:
+        raise LookupError("가입 신청을 찾을 수 없습니다.")
+    user = _account_of(db, request)
+    if user is None or user.approval_status != ApprovalStatus.PENDING:
+        raise ValueError("이미 처리된 신청입니다.")
+    return request, user
+
+
 def list_signup_statuses(
     db: Session, *, source_system: str, external_user_id: str | None, username: str | None, status: str | None,
     limit: int, offset: int,

@@ -126,3 +126,4 @@ cd backend
 수동 납품 확인: 두 프로필의 제품명/메뉴/첫 화면, 비활성 경로 직접 접근, 활성 iframe 연결, `/register` 및 가입신청·승인 API 차단을 확인한다. 실제 외부 관제 연결과 운영 환경의 로그인은 별도 검증이 필요하다.
 
 후속 TODO: 운영 부가 기능 포함 정책 확정, 단일 Helm values 설계, 폐쇄망 패키지 manifest 및 설치 절차. 라이선스·Helm·납품 패키징은 아직 구현하지 않는다.
+2026-12-21 연동처 승인 API: `/api/external/v1`에 가입 승인·거절(`signup-requests/{id}/approve|reject`)과 예약 승인·거절(`resource-reservation-requests/{id}/approve|reject`)을 추가했습니다. `EXTERNAL_API_APPROVERS=이름,...`에 적힌 연동처만 쓸 수 있고(기본은 비어 있어 모두 403), 자기가 접수한 신청만 처리합니다. 처리는 관리자 화면과 같은 서비스 함수를 타며 처리자는 `api:이름`으로 남습니다. `signup`·`resource_reservations` 기능 가드를 그대로 따릅니다. DB 스키마 변경은 없습니다.

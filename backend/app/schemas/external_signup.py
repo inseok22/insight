@@ -27,6 +27,13 @@ class ExternalSignupStatusResponse(BaseModel):
     updatedAt: str
 
 
+class ExternalSignupDecisionResponse(ExternalSignupStatusResponse):
+    """승인·거절 API 의 응답. 조회와 같은 항목에 처리 결과 두 가지를 더한다."""
+    # 승인일 때 클러스터 계정 등록(LDAP 동기화) 결과: DONE, FAILED, SKIPPED(동기화를 쓰지 않는 구성). 거절이면 null.
+    accountSync: str | None
+    message: str
+
+
 class ExternalSignupStatusListResponse(BaseModel):
     total: int
     limit: int

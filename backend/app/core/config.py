@@ -79,6 +79,9 @@ class Settings(BaseSettings):
     td_api_key: str | None = Field(default=None, validation_alias="TD_API_KEY")
     # /api/external/v1 연동처별 API 키. "이름=키,이름=키" 형식이며 이름이 그 연동처의 sourceSystem 이 된다.
     external_api_keys: str = Field(default="", repr=False, validation_alias="EXTERNAL_API_KEYS")
+    # 자기가 접수한 가입·예약 신청을 API 로 승인·거절할 수 있는 연동처 이름(쉼표로 구분). 비워 두면 승인은
+    # 관리자 화면에서만 한다. 키만 있으면 계정과 예약이 사람 확인 없이 만들어지므로 현장에서 따로 켠다.
+    external_api_approvers: str = Field(default="", validation_alias="EXTERNAL_API_APPROVERS")
     slurm_rest_base_url: str = Field(default="http://slurmrestd:6820", validation_alias="SLURM_REST_BASE_URL")
     slurm_rest_api_version: str = Field(default="v0.0.44", validation_alias="SLURM_REST_API_VERSION")
     slurm_rest_user_name: str | None = Field(default=None, validation_alias="SLURM_REST_USER_NAME")
@@ -163,6 +166,14 @@ class Settings(BaseSettings):
         parse_external_api_keys(value)
         return value
 
+    @field_validator("external_api_approvers")
+    @classmethod
+    def validate_external_api_approvers(cls, value: str) -> str:
+        for name in filter(None, (part.strip() for part in value.split(","))):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,49}", name):
+                raise ValueError("EXTERNAL_API_APPROVERS must be integration names separated by commas (letters, digits, _ . -)")
+        return value
+
     @field_validator("slurm_reservation_partition")
     @classmethod
     def validate_reservation_partition(cls, value: str) -> str:
@@ -202,6 +213,11 @@ class Settings(BaseSettings):
     def external_api_clients(self) -> dict[str, str]:
         """API 키 -> 연동처 이름."""
         return parse_external_api_keys(self.external_api_keys)
+
+    @property
+    def external_api_approver_names(self) -> frozenset[str]:
+        """승인·거절 API 를 쓸 수 있는 연동처 이름. EXTERNAL_API_KEYS 에 없는 이름은 적어도 쓸 데가 없다."""
+        return frozenset(filter(None, (part.strip() for part in self.external_api_approvers.split(","))))
 
     @property
     def cors_origins_list(self) -> list[str]:

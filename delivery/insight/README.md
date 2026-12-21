@@ -109,7 +109,7 @@ LSC를 붙이면 승인 즉시 OpenLDAP 계정이 만들어집니다. 기본은 
 
 ### 외부 연동 API
 
-포탈 같은 다른 시스템이 가입과 자원 예약을 신청하고, 결과와 자원 현황을 조회할 때 쓰는 경로입니다. 항목별 형식은 연동 API 정의서(v1.2)에 있습니다. 기존 Desk 연동(`/api/external/td/`, `TD_API_KEY`)은 그대로 동작합니다.
+포탈 같은 다른 시스템이 가입과 자원 예약을 신청하고, 결과와 자원 현황을 조회할 때 쓰는 경로입니다. 항목별 형식은 연동 API 정의서(v1.3, `docs/external-api-v1.md`)에 있습니다. 기존 Desk 연동(`/api/external/td/`, `TD_API_KEY`)은 그대로 동작합니다.
 
 | 호출 | 내용 |
 |---|---|
@@ -121,11 +121,14 @@ LSC를 붙이면 승인 즉시 OpenLDAP 계정이 만들어집니다. 기본은 
 | `GET /api/external/v1/signup-requests` | 자기 가입 신청 목록 (`externalUserId`, `username`, `status`, `limit`, `offset`) |
 | `GET /api/external/v1/resources` | 파티션·노드별 CPU·메모리·GPU 현황 |
 | `GET /api/external/v1/reservations` | 진행 중·예정 예약의 시간대와 자원 |
+| `POST /api/external/v1/signup-requests/{signupRequestId}/approve`, `/reject` | 가입 승인·거절 (승인 권한을 준 연동처만) |
+| `POST /api/external/v1/resource-reservation-requests/{requestId}/approve`, `/reject` | 예약 승인·거절 (승인 권한을 준 연동처만) |
 
 - 연동처마다 키를 따로 발급해 `runtime/site.env`의 `EXTERNAL_API_KEYS=이름=키,이름=키`에 적습니다. 키는 `openssl rand -hex 24`처럼 24자 이상으로 만들고, 호출할 때 `X-API-Key` 헤더(또는 `Authorization: Bearer`)로 보냅니다.
 - 이름이 그 연동처의 출처(`sourceSystem`)가 됩니다. 연동처는 자기가 접수한 요청만 조회할 수 있고, 관리자 메모·처리자·Slurm 오류 원문은 응답에 나가지 않습니다.
 - 통신은 Insight의 HTTPS 8443 포트 하나만 쓰며, `RESOURCE_RESERVATIONS_ENABLED=false`이면 예약·자원 현황 호출이, `SIGNUP_ENABLED=false`이면 가입 신청 호출이 차단됩니다.
 - 연동처가 보낸 예약 요청의 `requesterUsername`은 가입이 승인된 계정이어야 합니다. 아니면 "검증 실패"로 접수되어 승인할 수 없습니다. Desk 경로에는 이 확인을 하지 않습니다.
+- 승인·거절 API는 기본으로 닫혀 있습니다. `runtime/site.env`에 `EXTERNAL_API_APPROVERS=axportal`처럼 연동처 이름을 적고 `python3 insight.py up`을 다시 해야 열립니다. 이름은 `EXTERNAL_API_KEYS`에 적은 것과 글자까지 같아야 합니다. 적힌 연동처는 자기가 접수한 신청만 처리할 수 있고, 처리자 칸에는 `api:이름`으로 남습니다. 예약 회수와 계정 삭제는 관리자 화면에서만 합니다.
 - 연동처로 들어온 가입과 예약은 관리자 화면 목록의 "신청 경로" 칸에 연동처 이름으로 표시됩니다.
 - 자원 현황은 Slurm(slurmrestd)에서 읽습니다. 처음 연결한 뒤 `resources` 응답의 CPU·GPU 수를 `sinfo` 결과와 한 번 대조해 주세요.
 - 연동처 이름을 바꾸면 이전 이름으로 접수된 요청은 조회되지 않습니다.

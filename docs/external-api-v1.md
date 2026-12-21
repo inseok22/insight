@@ -1,11 +1,11 @@
-# TSlurm Insight 자원 예약 연동 API 정의서 (v1.2)
+# TSlurm Insight 자원 예약 연동 API 정의서 (v1.3)
 
-- 문서 기준: 2026-12-08. 납품용 문서는 `TSlurm Insight 자원 예약 연동 API 정의서 v1.2.docx`이며, 이 파일은 같은 내용을 코드 옆에 둔 것입니다(화면 예시 장은 docx에만 있습니다). 납품용 docx는 받는 쪽이 아는 말로 적습니다: 이 파일의 "연동처"는 "AX 포털", "Insight"는 "GPU 자원관리 솔루션", "Desk"는 "사용자 웹 화면(TSlurmDesk)"입니다.
+- 문서 기준: 2026-12-21. v1.3에서 더한 승인·거절 API(3.4, 5.4)는 납품용 docx(v1.2)에 아직 없습니다. 납품용 문서는 `TSlurm Insight 자원 예약 연동 API 정의서 v1.2.docx`이며, 이 파일은 같은 내용을 코드 옆에 둔 것입니다(화면 예시 장은 docx에만 있습니다). 납품용 docx는 받는 쪽이 아는 말로 적습니다: 이 파일의 "연동처"는 "AX 포털", "Insight"는 "GPU 자원관리 솔루션", "Desk"는 "사용자 웹 화면(TSlurmDesk)"입니다.
 - 대상: 포탈 등 Insight에 가입과 자원 예약을 신청하고 결과와 자원 현황을 조회하는 외부 시스템(이하 "연동처")
 
 ## 1. 개요
 
-연동처는 이 API로 클러스터 계정 가입 신청, 자원 예약 신청, 자원 현황 조회를 합니다. 가입 신청과 예약 신청은 Insight 관리자가 화면에서 승인하거나 거절합니다. 가입이 승인되면 클러스터 계정이 만들어지고, 예약이 승인되면 Slurm에 예약이 만들어집니다. 처리 결과는 신청자 이메일로 발송되며, 연동처는 조회 API로 진행 상태를 확인합니다.
+연동처는 이 API로 클러스터 계정 가입 신청, 자원 예약 신청, 자원 현황 조회를 합니다. 가입 신청과 예약 신청은 Insight 관리자가 화면에서 승인하거나 거절하며, 승인 권한을 받은 연동처는 자기가 접수한 신청을 API로도 승인·거절할 수 있습니다(3.4, 5.4). 가입이 승인되면 클러스터 계정이 만들어지고, 예약이 승인되면 Slurm에 예약이 만들어집니다. 처리 결과는 신청자 이메일로 발송되며, 연동처는 조회 API로 진행 상태를 확인합니다.
 
 | 번호 | 호출 | 내용 |
 |---|---|---|
@@ -17,9 +17,14 @@
 | 6 | `GET /api/external/v1/resource-reservation-requests` | 자기 예약 요청 목록 조회 |
 | 7 | `GET /api/external/v1/resources` | 파티션·노드 자원 현황 조회 |
 | 8 | `GET /api/external/v1/reservations` | 예약 현황 조회 |
+| 9 | `POST /api/external/v1/signup-requests/{signupRequestId}/approve` | 가입 승인 (승인 권한 필요) |
+| 10 | `POST /api/external/v1/signup-requests/{signupRequestId}/reject` | 가입 거절 (승인 권한 필요) |
+| 11 | `POST /api/external/v1/resource-reservation-requests/{requestId}/approve` | 예약(장비 할당) 승인 (승인 권한 필요) |
+| 12 | `POST /api/external/v1/resource-reservation-requests/{requestId}/reject` | 예약(장비 할당) 거절 (승인 권한 필요) |
 
 - Insight가 연동처를 호출하는 일(콜백, 웹훅)은 없습니다. 결과는 조회 API로 확인합니다.
-- 연동처는 가입과 예약을 직접 승인·거절·삭제할 수 없습니다. 이 처리는 Insight 관리자만 합니다.
+- 승인·거절 API(9~12)는 Insight 운영자가 승인 권한을 준 연동처만 쓸 수 있고, 자기가 접수한 신청만 처리할 수 있습니다. 권한이 없는 연동처는 `403`을 받습니다. 관리자 화면에서의 승인·거절은 그대로 할 수 있으며, 먼저 처리한 쪽의 결과가 남습니다.
+- 만들어진 예약의 회수(삭제)와 계정 삭제는 API로 할 수 없습니다. 이 처리는 Insight 관리자만 합니다.
 - 가입이 승인된 아이디가 클러스터 계정입니다. Desk 로그인, Slurm 작업 제출, 예약 요청의 `requesterUsername`에 모두 이 아이디를 씁니다.
 
 ## 2. 공통 사항
@@ -61,17 +66,17 @@ Authorization: Bearer <발급받은 키>
 
 | 코드 | 경우 |
 |---|---|
-| `400` | 본문이 JSON이 아니거나 JSON 객체가 아님, 가입 신청의 항목이 빠졌거나 형식이 틀림, 예약 요청의 `notificationEmail`이 없거나 형식이 틀림 |
+| `400` | 본문이 JSON이 아니거나 JSON 객체가 아님, 가입 신청의 항목이 빠졌거나 형식이 틀림, 예약 요청의 `notificationEmail`이 없거나 형식이 틀림, 거절 요청의 `rejectionReason`이 없거나 255자를 넘음 |
 | `401` | 인증 헤더가 없음 |
-| `403` | API 키가 틀림, 또는 이 Insight에서 해당 기능(가입, 자원 예약)이 꺼져 있음 |
+| `403` | API 키가 틀림, 이 Insight에서 해당 기능(가입, 자원 예약)이 꺼져 있음, 또는 승인 권한이 없는 연동처가 승인·거절을 호출함 |
 | `404` | 해당 요청이 없거나 다른 연동처의 요청임 |
-| `409` | 가입 신청의 아이디가 이미 있거나 삭제된 계정의 아이디임 |
+| `409` | 가입 신청의 아이디가 이미 있거나 삭제된 계정의 아이디임. 승인·거절에서는 이미 처리된 신청이거나 검증 오류가 있는 예약 요청임 |
 | `422` | 경로·질의 값이 형식에 맞지 않음(`requestId`가 숫자가 아님, `status` 값이 목록에 없음 등). 이때 `detail`은 배열입니다. |
 | `502` | Slurm에서 자원 현황을 읽지 못함(7장). 잠시 후 다시 조회합니다. |
 
 ## 3. 가입 신청
 
-클러스터를 쓰려면 클러스터 계정이 있어야 합니다. 연동처가 사용자의 가입 신청을 보내면 Insight 관리자가 승인하고, 승인되면 계정이 만들어집니다(LDAP 계정, 홈 디렉터리, Slurm 사용자 등록).
+클러스터를 쓰려면 클러스터 계정이 있어야 합니다. 연동처가 사용자의 가입 신청을 보내면 Insight 관리자(또는 승인 권한을 받은 연동처, 3.4)가 승인하고, 승인되면 계정이 만들어집니다(LDAP 계정, 홈 디렉터리, Slurm 사용자 등록).
 
 ### 3.1 가입 신청 접수
 
@@ -187,6 +192,56 @@ Insight는 가입 신청이 접수됐을 때, 승인됐을 때, 거절됐을 때
 
 - 승인 직후 계정 등록(LDAP 동기화)이 실패하면 승인 메일을 보내지 않고 운영자가 수동으로 등록합니다. 이 동안 `status`는 `APPROVED`이지만 로그인이 되지 않을 수 있습니다.
 - 메일 수신 여부와 관계없이, 처리 결과의 기준은 조회 API의 `status`입니다.
+
+### 3.4 가입 승인·거절
+
+승인 권한을 받은 연동처가 자기가 접수한, 아직 처리되지 않은(`PENDING`) 가입 신청을 처리합니다. Insight 관리자 화면의 승인·거절과 같은 처리이고 결과 메일도 같게 나갑니다.
+
+`POST /api/external/v1/signup-requests/{signupRequestId}/approve` — 본문 없음
+
+`POST /api/external/v1/signup-requests/{signupRequestId}/reject`
+
+| 항목 | 형식 | 필수 | 설명 |
+|---|---|---|---|
+| `rejectionReason` | 문자열 | **필수** | 거절 사유. 255자 이하. 신청자에게 가는 메일에 그대로 들어갑니다. |
+
+```bash
+curl --cacert ca.crt -X POST -H "X-API-Key: <발급받은 키>" \
+  "https://<Insight 주소>:8443/api/external/v1/signup-requests/12/approve"
+```
+
+HTTP `200`. 가입 상태 조회(3.2)와 같은 항목에 아래 두 항목이 더해집니다.
+
+| 항목 | 형식 | 설명 |
+|---|---|---|
+| `accountSync` | 문자열 또는 null | 승인일 때 클러스터 계정 등록(LDAP 동기화) 결과. `DONE`: 등록 완료. `FAILED`: 등록 실패, 운영자가 수동으로 등록합니다. `SKIPPED`: 이 Insight가 계정 등록을 직접 하지 않는 구성. 거절이면 null. |
+| `message` | 문자열 | 처리 결과 안내 문구. |
+
+```json
+{
+  "signupRequestId": "12",
+  "externalUserId": "AX-USER-1",
+  "username": "user3",
+  "status": "APPROVED",
+  "surname": "홍",
+  "givenName": "길동",
+  "email": "user3@example.com",
+  "phone": "010-1234-5678",
+  "affiliation": "AX연구소",
+  "rejectionReason": null,
+  "deletionReason": null,
+  "reviewedAt": "2026-12-21T11:30:00+09:00",
+  "createdAt": "2026-12-21T11:20:00+09:00",
+  "updatedAt": "2026-12-21T11:30:00+09:00",
+  "accountSync": "DONE",
+  "message": "가입 신청이 승인되었습니다."
+}
+```
+
+- 승인은 계정 등록까지 한 번에 하므로 응답에 수 초에서 수십 초가 걸릴 수 있습니다. 1분 안에 응답이 오지 않으면 연결이 끊길 수 있으며, 이때는 다시 호출하지 말고 조회 API로 상태를 확인합니다.
+- `accountSync`가 `FAILED`여도 `status`는 `APPROVED`입니다. 계정 등록이 끝날 때까지 로그인과 예약이 되지 않을 수 있습니다.
+- 이미 승인·거절된 신청은 `409`, 없거나 다른 연동처의 신청은 `404`, 승인 권한이 없으면 `403`입니다.
+- 거절하면 같은 아이디로 새로 신청할 수 있습니다(새 `idempotencyKey` 필요).
 
 ## 4. 예약 요청 접수
 
@@ -408,6 +463,37 @@ Insight는 아래 경우에 `notificationEmail`로 메일을 보냅니다.
 - `SENT`는 메일 서버가 받아 줬다는 뜻이며, 수신함 도착까지 보장하지는 않습니다.
 - 메일 수신 여부와 관계없이, 처리 결과의 기준은 조회 API의 `status`입니다.
 
+### 5.4 예약(장비 할당) 승인·거절
+
+승인 권한을 받은 연동처가 자기가 접수한 예약 요청을 처리합니다. Insight 관리자 화면의 승인·거절과 같은 처리이고 결과 메일도 같게 나갑니다.
+
+`POST /api/external/v1/resource-reservation-requests/{requestId}/approve` — 본문 없음
+
+`POST /api/external/v1/resource-reservation-requests/{requestId}/reject`
+
+| 항목 | 형식 | 필수 | 설명 |
+|---|---|---|---|
+| `rejectionReason` | 문자열 | **필수** | 거절 사유. 255자 이하. 신청자에게 가는 메일에 그대로 들어갑니다. |
+
+```bash
+curl --cacert ca.crt -X POST -H "X-API-Key: <발급받은 키>" \
+  "https://<Insight 주소>:8443/api/external/v1/resource-reservation-requests/29/approve"
+```
+
+```bash
+curl --cacert ca.crt -X POST -H "X-API-Key: <발급받은 키>" -H "Content-Type: application/json" \
+  -d '{"rejectionReason":"장비 점검 기간"}' \
+  "https://<Insight 주소>:8443/api/external/v1/resource-reservation-requests/29/reject"
+```
+
+HTTP `200`. 응답은 단건 조회(5.1)와 같은 형식이며 처리 뒤의 상태가 담깁니다.
+
+- 승인하면 그 자리에서 Slurm 예약을 만듭니다. 성공하면 `status`가 `SLURM_RESERVED`이고 `slurmReservationName`이 나옵니다.
+- **Slurm이 예약을 거절해도 HTTP `200`입니다.** 이때 `status`는 `SLURM_APPLY_FAILED`이고 사유는 `slurmFailureMessage`에 있습니다. 이 요청은 다시 승인할 수 없으므로, 거절한 뒤 조건을 고쳐 새 번호로 접수합니다(다시 시도는 Insight 관리자 화면에서만 할 수 있습니다).
+- 승인은 `PENDING_APPROVAL` 상태의 요청만, 거절은 `PENDING_APPROVAL`·`VALIDATION_FAILED`·`SLURM_APPLY_FAILED` 상태의 요청만 할 수 있습니다. 그 밖의 상태와 검증 오류가 있는 요청의 승인은 `409`입니다.
+- 없거나 다른 연동처·Desk가 접수한 요청은 `404`, 승인 권한이 없으면 `403`입니다.
+- 만들어진 예약의 회수(삭제)는 API로 할 수 없습니다.
+
 ## 6. 예약 요청 상태
 
 | `status` | 의미 | 이후 변화 |
@@ -520,6 +606,7 @@ Slurm이 관리하는 파티션과 노드의 자원 현황, 예약 현황을 조
 5. 예약 신청 화면에서는 자원 현황과 예약 현황을 보여 주고, `partitionLabel`에는 `reservable`이 `true`인 파티션 이름을 넣습니다. 자원 현황은 30초 이상 간격을 두고 조회합니다.
 6. 과거 시각의 예약도 접수는 되지만 Slurm 예약 생성 단계에서 실패할 수 있습니다. 시작 시각은 현재 이후로 보냅니다.
 7. 예약이 승인되면 사용자는 Desk에 로그인해 `slurmReservationName`을 지정해 작업을 제출합니다. 예약 이름을 지정하지 않은 작업은 예약 자원을 쓰지 못합니다.
+8. 승인·거절 API를 쓰는 연동처는 호출 응답의 `status`로 결과를 바로 확인합니다. 응답을 받지 못했으면 다시 호출하지 말고 먼저 조회 API로 상태를 확인합니다(이미 처리됐으면 `409`가 나옵니다). 관리자 화면에서도 처리할 수 있으므로 주기적 조회는 그대로 둡니다.
 
 ## 9. 변경 이력
 
@@ -529,3 +616,4 @@ Slurm이 관리하는 파티션과 노드의 자원 현황, 예약 현황을 조
 | 2026-12-02 | 접수 확인 메일 추가. `notificationEmail` 필수화(없으면 `400`), 조회 응답에 `notificationEmail`·`notificationStatus` 추가, 상태 `CANCELLED`와 `cancellationReason`·`cancelledAt` 추가. |
 | 2026-12-03 | 연동 흐름도와 자원 예약 화면 예시 추가(docx). |
 | 2026-12-08 | v1.2. 가입 신청 API(3장)와 자원 현황 조회 API(7장) 추가. 예약 요청 본문 변경: `requestedCpuCores`·`requestedMemoryGb` 필수, `requestedGpuCount`·`requestedDiskGb` 추가, `requestedGpuNodes` 사용 중지, `partitionLabel`에 Slurm 파티션 이름 사용, `requesterUsername`은 승인된 계정만. 예약 조회 응답에 `requestedGpuCount`·`requestedDiskGb`·`slurmFailureMessage` 추가. 오류 코드 `409`·`502` 추가. |
+| 2026-12-21 | v1.3. 승인 권한을 받은 연동처용 가입 승인·거절(3.4), 예약 승인·거절(5.4) API 추가. 권한은 Insight 설정(`EXTERNAL_API_APPROVERS`)으로 주며 기본은 꺼져 있음. 오류 코드 `400`·`403`·`409`에 해당 경우 추가. |
