@@ -170,6 +170,7 @@ git push origin tslurm-insight-2026-12-01-r16
 | `tslurm-insight-2026-12-01-r14` | 울산 | `84b8035` |
 | `tslurm-insight-2026-12-01-r15` | 울산 | `b1db63c` |
 | `tslurm-insight-2026-12-01-r16` | 울산 | `a6e7764` |
+| `tslurm-insight-2026-12-01-r17` | 울산 | `73271d3` |
 
 r1~r11과 r13은 빌드한 커밋의 기록이 남아 있지 않아 태그가 없습니다.
 
