@@ -12,19 +12,28 @@ import { dashboardGroups, dashboardMenuPath, dashboardSelection, hasServerMenu }
 import {Outlet, useLocation, useNavigate} from 'react-router-dom';
 import {TERMINALS} from '../config/terminals';
 import {formatKstDate, formatKstShortDate} from '../utils/time';
+import {fetchResourceReservationRequests} from '../api/resourceReservationRequestApi';
 import {clearAuthStorage, getStoredUsername} from '../utils/auth';
 
 const {Header, Sider, Content} = Layout;
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
-const NOTIFICATION_LIMIT = 5;
+const NOTIFICATION_LIMIT = 10;
 const NOTIFICATION_POLL_INTERVAL_MS = 30_000;
 
-type PendingUserNotification = {
+type PendingUser = {
     id: number;
     username: string;
     full_name?: string | null;
     created_at: string;
+};
+
+type PendingNotification = {
+    key: string;
+    title: string;
+    message: string;
+    createdAt: string;
+    path: string;
 };
 
 function getAuthHeader(): Record<string, string> {
@@ -32,20 +41,54 @@ function getAuthHeader(): Record<string, string> {
     return token ? {Authorization: `Bearer ${token}`} : {};
 }
 
-function getApplicantName(user: PendingUserNotification) {
-    return user.full_name?.trim() || user.username;
+async function fetchSignupNotifications(): Promise<PendingNotification[]> {
+    const qs = new URLSearchParams({approval_status: 'pending'});
+    const response = await fetch(`${API_BASE_URL}/api/v1/users?${qs.toString()}`, {headers: getAuthHeader()});
+    if (!response.ok) throw new Error('가입신청 알림을 조회하지 못했습니다.');
+
+    const data = await response.json();
+    return (Array.isArray(data) ? data : [])
+        .filter((item): item is PendingUser => (
+            item
+            && typeof item.id === 'number'
+            && typeof item.username === 'string'
+            && typeof item.created_at === 'string'
+        ))
+        .map((user) => ({
+            key: `signup-${user.id}`,
+            title: '가입신청',
+            message: `${user.full_name?.trim() || user.username}님이 ${formatKstDate(user.created_at)}에 가입을 신청했습니다.`,
+            createdAt: user.created_at,
+            path: '/ops/settings',
+        }));
+}
+
+async function fetchReservationNotifications(): Promise<PendingNotification[]> {
+    const {items} = await fetchResourceReservationRequests();
+    return items
+        .filter((item) => item.status === 'PENDING_APPROVAL')
+        .map((item) => ({
+            key: `reservation-${item.id}`,
+            title: '예약신청',
+            message: `${item.requesterUsername}님이 ${formatKstDate(item.createdAt)}에 자원 예약(${item.externalTicketId || item.id})을 신청했습니다.`,
+            createdAt: item.createdAt,
+            path: '/ops/resource-reservations?tab=approval',
+        }));
 }
 
 export default function Admin() {
     const { features, product_name, short_name, home_path } = useProduct();
-    // 가입자 승인 메뉴·알림은 signup 기능이 켜진 납품 구성에서만 동작한다.
+    // 메뉴와 알림은 해당 기능이 켜진 납품 구성에서만 동작한다.
     const userApprovalEnabled = features.includes('signup');
+    const reservationEnabled = features.includes('resource_reservations');
+    const notificationEnabled = userApprovalEnabled || reservationEnabled;
     const frontendConfig = useFrontendConfig();
     const [collapsed, setCollapsed] = useState(false);
     const [openKeys, setOpenKeys] = useState<string[]>(['llm']); // LLM 그룹 기본 펼침
     const [notificationOpen, setNotificationOpen] = useState(false);
     const [notificationLoading, setNotificationLoading] = useState(false);
-    const [pendingNotifications, setPendingNotifications] = useState<PendingUserNotification[]>([]);
+    const [signupNotifications, setSignupNotifications] = useState<PendingNotification[]>([]);
+    const [reservationNotifications, setReservationNotifications] = useState<PendingNotification[]>([]);
     const {token} = theme.useToken();
     const navigate = useNavigate();
     const {pathname, search} = useLocation();
@@ -106,39 +149,16 @@ export default function Admin() {
 
     const loadPendingNotifications = useCallback(async (silent = false) => {
         if (!silent) setNotificationLoading(true);
-        try {
-            const qs = new URLSearchParams({approval_status: 'pending'});
-            const response = await fetch(`${API_BASE_URL}/api/v1/users?${qs.toString()}`, {
-                headers: {
-                    ...getAuthHeader(),
-                },
-            });
-
-            if (!response.ok) {
-                return;
-            }
-
-            const data = await response.json();
-            const nextItems = (Array.isArray(data) ? data : [])
-                .filter((item): item is PendingUserNotification => (
-                    item
-                    && typeof item.id === 'number'
-                    && typeof item.username === 'string'
-                    && typeof item.created_at === 'string'
-                ))
-                .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-                .slice(0, NOTIFICATION_LIMIT);
-
-            setPendingNotifications(nextItems);
-        } catch (error) {
-            console.error(error);
-        } finally {
-            if (!silent) setNotificationLoading(false);
-        }
-    }, []);
+        // 한쪽 조회가 실패해도 다른 쪽 알림은 갱신하고, 실패한 쪽은 직전 목록을 유지한다.
+        await Promise.all([
+            userApprovalEnabled && fetchSignupNotifications().then(setSignupNotifications).catch(console.error),
+            reservationEnabled && fetchReservationNotifications().then(setReservationNotifications).catch(console.error),
+        ]);
+        if (!silent) setNotificationLoading(false);
+    }, [userApprovalEnabled, reservationEnabled]);
 
     useEffect(() => {
-        if (!userApprovalEnabled) return;
+        if (!notificationEnabled) return;
         void loadPendingNotifications();
 
         const intervalId = window.setInterval(() => {
@@ -148,7 +168,7 @@ export default function Admin() {
         return () => {
             window.clearInterval(intervalId);
         };
-    }, [loadPendingNotifications, userApprovalEnabled]);
+    }, [loadPendingNotifications, notificationEnabled]);
 
     const onMenuClick: MenuProps['onClick'] = (e) => {
         if (e.keyPath.includes('terminal')) {
@@ -204,6 +224,9 @@ export default function Admin() {
     }, [pathname, search, frontendConfig]);
 
     const userName = getStoredUsername() || '사용자';
+    const pendingNotifications = [...signupNotifications, ...reservationNotifications]
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        .slice(0, NOTIFICATION_LIMIT);
     const hasPendingNotifications = pendingNotifications.length > 0;
 
     const userMenuItems: MenuProps['items'] = [
@@ -213,7 +236,7 @@ export default function Admin() {
             {key: 'settings', icon: <SettingOutlined/>, label: '가입신청 관리'},
             {key: 'users', icon: <TeamOutlined/>, label: '사용자 관리'},
         ] : []),
-        ...(features.includes('resource_reservations') ? [{key: 'resource-reservations', icon: <CalendarOutlined/>, label: '자원 예약 현황'}] : []),
+        ...(reservationEnabled ? [{key: 'resource-reservations', icon: <CalendarOutlined/>, label: '자원 예약 현황'}] : []),
         {key: 'logout', icon: <LogoutOutlined/>, label: '로그아웃', danger: true},
     ];
     const onUserMenuClick: MenuProps['onClick'] = ({key}) => {
@@ -239,15 +262,15 @@ export default function Admin() {
         }
     };
 
-    const handleNotificationClick = () => {
+    const handleNotificationClick = (path: string) => {
         setNotificationOpen(false);
-        navigate('/ops/settings');
+        navigate(path);
     };
 
     const notificationContent = (
         <div style={{width: 320}}>
             <div style={{paddingBottom: 8}}>
-                <Typography.Text strong>가입신청 알림</Typography.Text>
+                <Typography.Text strong>알림</Typography.Text>
             </div>
 
             {notificationLoading ? (
@@ -258,9 +281,9 @@ export default function Admin() {
                 <div style={{maxHeight: 360, overflowY: 'auto'}}>
                     {pendingNotifications.map((item, index) => (
                         <button
-                            key={item.id}
+                            key={item.key}
                             type="button"
-                            onClick={handleNotificationClick}
+                            onClick={() => handleNotificationClick(item.path)}
                             style={{
                                 width: '100%',
                                 textAlign: 'left',
@@ -272,10 +295,10 @@ export default function Admin() {
                             }}
                         >
                             <Typography.Text strong style={{display: 'block', marginBottom: 4}}>
-                                {`가입신청 | ${formatKstShortDate(item.created_at)}`}
+                                {`${item.title} | ${formatKstShortDate(item.createdAt)}`}
                             </Typography.Text>
                             <Typography.Text type="secondary" style={{display: 'block', lineHeight: 1.5}}>
-                                {`${getApplicantName(item)}이 ${formatKstDate(item.created_at)}에 가입신청을 하였습니다.`}
+                                {item.message}
                             </Typography.Text>
                         </button>
                     ))}
@@ -283,7 +306,7 @@ export default function Admin() {
             ) : (
                 <Empty
                     image={Empty.PRESENTED_IMAGE_SIMPLE}
-                    description="새로운 가입신청이 없습니다."
+                    description="새로운 신청이 없습니다."
                     styles={{image: {height: 48}}}
                 />
             )}
@@ -370,7 +393,7 @@ export default function Admin() {
 
                     <div style={{marginLeft: 'auto'}}>
                         <Space size={4}>
-                            {userApprovalEnabled && <Popover
+                            {notificationEnabled && <Popover
                                 trigger="click"
                                 placement="bottomRight"
                                 content={notificationContent}
@@ -380,7 +403,7 @@ export default function Admin() {
                                 <Badge dot={hasPendingNotifications} offset={[-2, 2]}>
                                     <Button
                                         type="text"
-                                        aria-label="가입신청 알림 열기"
+                                        aria-label="알림 열기"
                                         style={{display: 'flex', alignItems: 'center', justifyContent: 'center'}}
                                     >
                                         <BellOutlined style={{fontSize: 18, color: token.colorText}}/>
