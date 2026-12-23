@@ -1,7 +1,7 @@
 # ONBOARDING — TSlurm Insight 관제 콘솔
 
 > 신규 합류자(개발 팀장 포함)를 위한 온보딩 가이드입니다.
-> 프로젝트 "해설"은 [README.md](README.md), 작업 규칙·납품 전략은 [AGENTS.md](AGENTS.md)에 있습니다.
+> 프로젝트 개요·실행 방법·형상관리 규칙은 [README.md](README.md), 작업 규칙·납품 전략은 [AGENTS.md](AGENTS.md)에 있습니다.
 > 이 문서는 **"어디서부터 손대고, 무엇을 조심해야 하는가"** 에 집중합니다.
 
 ---
@@ -50,7 +50,16 @@ CREATE DATABASE desk_users    CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 ```
 
 > Docker가 편하면 [deploy/docker-compose.yml](deploy/docker-compose.yml)로 MariaDB + 백엔드를 한 번에 띄울 수 있습니다.
-> ([deploy/mariadb/init/01-init.sql](deploy/mariadb/init/01-init.sql)이 DB·계정·권한을 자동 생성)
+> (`deploy/mariadb/init/01-init.sql`이 DB·계정·권한을 자동 생성)
+>
+> `01-init.sql`과 `.env.db`는 비밀번호가 들어가 저장소에 없습니다. 처음 한 번 예시 파일을 복사해 비밀번호를 바꿉니다.
+>
+> ```bash
+> cd deploy
+> cp mariadb/init/01-init.sql.example mariadb/init/01-init.sql
+> cp .env.db.example .env.db
+> cp .env.backend.example .env.backend   # 없으면 Compose가 오류를 냅니다. 백엔드까지 띄우려면 값을 채웁니다.
+> ```
 
 ### 백엔드 ([backend/](backend/))
 
@@ -59,11 +68,11 @@ cd backend
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 cp .env.example .env        # ADMIN_DATABASE_URL / USER_DATABASE_URL 등 수정
-uvicorn app.main:app --reload
+python -m app.serve  # BACKEND_PORT 사용, 기본 18000
 ```
 
 - 첫 실행 시 [init_db.py](backend/app/db/init_db.py)가 테이블을 만들고 초기 관리자(`admin` / `.env`의 `INITIAL_ADMIN_PASSWORD`)를 생성합니다.
-- 확인: Swagger `http://127.0.0.1:8000/docs`, Health `http://127.0.0.1:8000/api/v1/health`
+- 확인: Swagger `http://127.0.0.1:18000/docs`, Health `http://127.0.0.1:18000/api/v1/health`
 
 ### 프론트엔드 ([frontend/](frontend/))
 
@@ -163,13 +172,13 @@ UserApprovalPage ─GET /api/v1/users?approval_status=pending─▶ 목록
 
 7. **터미널은 데모 스텁** — 백엔드 `WS /api/v1/ws/term/{target}`는 실제 셸이 아니고, 프론트 터미널 설정과도 아직 직접 연결되지 않습니다.
 
-8. **README는 2026.04.29 기준** — 그 이후 추가된 자원예약 기능은 README에 없습니다(이 문서가 보충). 코드가 정답입니다.
+8. **이 문서는 2026-05-22 기준** — 그 이후 추가된 기능(외부 연동 API v1, 사용자 관리, 결과 메일 등)은 [docs/delivery-profiles.md](docs/delivery-profiles.md)의 변경 이력을 봅니다. 코드가 정답입니다.
 
 ---
 
 ## 6. 코드 읽는 순서 (처음 1~2시간)
 
-1. [README.md](README.md) — 전체 해설 (특히 11번 핵심 포인트)
+1. [README.md](README.md) — 개요, 구성, 실행 방법
 2. [backend/app/main.py](backend/app/main.py) → [core/config.py](backend/app/core/config.py) → [db/session.py](backend/app/db/session.py)
 3. [models/user.py](backend/app/models/user.py) → [api/v1/endpoints/auth.py](backend/app/api/v1/endpoints/auth.py) → [endpoints/users.py](backend/app/api/v1/endpoints/users.py)
 4. [models/resource_reservation.py](backend/app/models/resource_reservation.py) → [services/resource_reservation_service.py](backend/app/services/resource_reservation_service.py) → [api/admin/resource.py](backend/app/api/admin/resource.py) → [api/external/td.py](backend/app/api/external/td.py)

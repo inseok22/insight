@@ -1,9 +1,14 @@
 import { Tabs, Typography } from 'antd';
+import { useSearchParams } from 'react-router-dom';
 import ResourceReservationApprovalTab from './ResourceReservationApprovalTab';
 import ResourceReservationLookupTab from './ResourceReservationLookupTab';
 import './ResourceReservationPage.css';
 
 export default function ResourceReservationPage() {
+  // 알림에서 승인/거절 탭으로 바로 들어올 수 있게 탭을 주소(?tab=)로 정한다.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get('tab') === 'approval' ? 'approval' : 'lookup';
+
   return (
     <div className="resource-reservation-page">
       <div className="resource-reservation-header">
@@ -18,6 +23,8 @@ export default function ResourceReservationPage() {
       </div>
 
       <Tabs
+        activeKey={activeTab}
+        onChange={(key) => setSearchParams({ tab: key }, { replace: true })}
         items={[
           {
             key: 'lookup',

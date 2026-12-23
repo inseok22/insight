@@ -1,8 +1,58 @@
-fastapi
-uvicorn[standard]
-sqlalchemy
-pymysql
-pydantic-settings
-PyJWT
-pwdlib[argon2]
-python-multipart
+# 버전을 모두 고정한다. 고정하지 않으면 번들 이미지를 만들 때마다 그 시점의 최신 버전이 들어가,
+# 테스트한 것과 다른 라이브러리가 납품될 수 있다.
+# 올릴 때: 아래 "직접 쓰는 패키지"의 버전을 바꾸고, 깨끗한 환경에 설치해 `pip freeze` 로 나온 값으로
+# "함께 설치되는 패키지"를 맞춘 뒤 테스트를 돌린다.
+# 기준: 번들 2026-12-01-r15 이미지(Python 3.12)에 설치돼 테스트를 통과한 조합.
+
+# 직접 쓰는 패키지
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+sqlalchemy==2.1.9
+pymysql==1.2.4
+pydantic-settings==2.16.3
+PyJWT==2.15.1
+pwdlib[argon2]==0.4.2
+python-multipart==0.0.34
+httpx==0.28.1
+langfuse==5.2.0
+
+# 함께 설치되는 패키지
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.2.0
+backoff==2.2.1
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+click==8.5.1
+googleapis-common-protos==1.76.0
+h11==0.16.0
+httpcore==1.0.9
+httptools==0.9.0
+idna==3.20
+opentelemetry-api==1.45.2
+opentelemetry-exporter-http-transport==0.66b2
+opentelemetry-exporter-otlp-common==0.66b2
+opentelemetry-exporter-otlp-proto-common==1.45.2
+opentelemetry-exporter-otlp-proto-http==1.45.2
+opentelemetry-proto==1.45.2
+opentelemetry-sdk==1.45.2
+opentelemetry-semantic-conventions==0.66b2
+packaging==26.4
+protobuf==7.36.2
+pycparser==3.12
+pydantic==2.14.4
+pydantic_core==2.50.5
+python-dotenv==1.2.4
+PyYAML==6.0.4
+requests==2.34.2
+starlette==1.10.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+urllib3==2.8.0
+uvloop==0.23.0
+watchfiles==1.3.0
+websockets==17.4
+wrapt==2.5.2

@@ -2,16 +2,18 @@ from json import JSONDecodeError
 from secrets import compare_digest
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.dependencies.features import require_feature
 from app.db.session import get_admin_db
 from app.schemas.resource_reservation import TdResourceReservationResponse
+from app.services.mail_service import send_mail
 from app.services.resource_reservation_service import (
     VALIDATION_ERROR,
     receive_resource_reservation_request,
+    reservation_received_notice,
 )
 
 router = APIRouter(prefix="/external/td", tags=["external-td"], dependencies=[Depends(require_feature("resource_reservations"))])
@@ -45,6 +47,7 @@ async def create_td_resource_reservation_request(
     request: Request,
     _: Annotated[None, Depends(verify_td_api_key)],
     db: Annotated[Session, Depends(get_admin_db)],
+    background: BackgroundTasks,
     x_source: Annotated[str | None, Header(alias="X-Source")] = None,
 ) -> TdResourceReservationResponse:
     try:
@@ -53,6 +56,9 @@ async def create_td_resource_reservation_request(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON request body.") from exc
 
     result = receive_resource_reservation_request(db, payload, source_hint=x_source)
+    # 접수 확인 메일은 응답을 보낸 뒤에 보낸다. 메일 서버가 느리거나 실패해도 접수에는 영향이 없다.
+    if notice := reservation_received_notice(result):
+        background.add_task(send_mail, *notice)
     reservation_request = result.request
     if result.duplicated:
         return TdResourceReservationResponse(

@@ -33,12 +33,14 @@ class EicnDeliveryTest(unittest.TestCase):
     def test_approval_management_and_public_registration_unmounted(self):
         app = FastAPI()
         app.include_router(api_router, prefix="/api/v1")
-        with TestClient(app) as client:
+        # 라우터는 등록되어 있고 signup 기능 가드가 404로 숨긴다. 개발자 .env와 무관하게 기본 구성을 검사한다.
+        settings = Settings(_env_file=None, resource_reservations_enabled=True, signup_enabled=True)
+        with patch("app.dependencies.features.get_settings", return_value=settings), TestClient(app) as client:
             for method, path in (("get", "/api/v1/users"), ("get", "/api/v1/users/1"),
                                  ("patch", "/api/v1/users/1/approval"), ("post", "/api/v1/users"),
                                  ("post", "/api/v1/auth/register")):
                 with self.subTest(path=path, method=method):
                     self.assertEqual(getattr(client, method)(path).status_code, 404)
-        for path in ("/api/v1/auth/login", "/api/v1/auth/token"):
-            self.assertTrue(any(route.path == path and "POST" in route.methods
-                                for route in app.routes))
+            # Checked over HTTP: newer FastAPI no longer lists included routes flat in app.routes.
+            for path in ("/api/v1/auth/login", "/api/v1/auth/token"):
+                self.assertNotIn(client.post(path).status_code, (404, 405))
